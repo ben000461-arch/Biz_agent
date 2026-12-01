@@ -18,6 +18,7 @@ const db = {
     { chat_id: '100', email: 'new@demo.test', user_id: null, name: '', role: 'employee', status: 'invited' },
   ],
   office_activity: [],
+  office_knowledge: [{ id: 'k1', chat_id: '100', user_id: U(2), status: 'pending' }, { id: 'k2', chat_id: '100', user_id: U(2), status: 'pending' }, { id: 'k3', chat_id: '100', user_id: U(2), status: 'approved' }, { id: 'k4', chat_id: '200', user_id: U(3), status: 'pending' }],
   tenant_users: [{ user_id: U(1), chat_id: '100' }],
 };
 db.office_members.forEach((m, i) => { m.id = i + 1; });
@@ -111,6 +112,35 @@ check('summary: an employee gets their own numbers', (await office.summary(emp))
 const team = await office.team(owner);
 check('team: owner sees the people (not removed ones), invited ones marked', team.people.length === 3 && team.people.every((p) => p.memberId) && team.people.some((p) => p.email === 'new@demo.test' && p.status === 'invited') && !team.people.some((p) => p.email === 'gone@demo.test'), team);
 check('team: employees don\'t get the team list', (await office.team(emp)).people.length === 0);
+{
+  const sam = team.people.find((p) => p.email === 'emp@demo.test');
+  check('team: usage per person (tasks this week, done, last active)', sam.usage.tasks7 === 3 && sam.usage.tasks30 === 3 && typeof sam.usage.lastActive === 'string', sam.usage);
+  check('team: waiting Knowledge requests per person (only this office, only waiting ones)', sam.requests === 2 && team.people.find((p) => p.email === 'owner@demo.test').requests === 0, sam.requests);
+  check('team: no extension check-in yet = "none"', sam.extension.state === 'none' && sam.extension.seenAt === null, sam.extension);
+  check('team: someone invited but not joined has no usage', team.people.find((p) => p.email === 'new@demo.test').usage.tasks30 === 0);
+  // heartbeat
+  const key = 'a'.repeat(64);
+  const hb = await office.heartbeat({ chatId: '100', userId: U(2) }, { version: '0.10.0', keyHash: key });
+  const row = db.office_members.find((m) => m.user_id === U(2));
+  check('heartbeat: recorded with version and install-code hash', hb.ok && row.ext_seen_at && row.ext_version === '0.10.0' && row.ext_key_hash === key && row.ext_removed_at === null, row);
+  const n = calls.length; await office.heartbeat({ chatId: '100', userId: U(2) }, { version: '0.10.0', keyHash: key });
+  check('heartbeat: not written again within a few minutes', calls.length === n);
+  check('heartbeat: junk version text is cleaned', (await office.heartbeat({ chatId: '100', userId: U(1) }, { version: '<b>1.2</b>' })).ok && db.office_members.find((m) => m.user_id === U(1)).ext_version === '1.2');
+  check('heartbeat: can\'t touch another office\'s member', (await office.heartbeat({ chatId: '200', userId: U(2) }, {})).ok && db.office_members.find((m) => m.user_id === U(2)).ext_version === '0.10.0' && !db.office_members.find((m) => m.user_id === U(3)).ext_seen_at);
+  check('heartbeat: bad ids refused', !(await office.heartbeat({ chatId: '100', userId: "x' or 1=1" }, {})).ok);
+  let t2 = await office.team(owner);
+  check('team: just checked in = "active", with the version', t2.people.find((p) => p.email === 'emp@demo.test').extension.state === 'active' && t2.people.find((p) => p.email === 'emp@demo.test').extension.version === '0.10.0');
+  row.ext_seen_at = new Date(Date.now() - 3 * 864e5).toISOString();
+  t2 = await office.team(owner);
+  check('team: no check-in for a while = "idle" (Chrome closed, or turned off)', t2.people.find((p) => p.email === 'emp@demo.test').extension.state === 'idle');
+  check('removed: a junk code changes nothing', !(await office.extensionRemoved('nope')).ok && !row.ext_removed_at);
+  check('removed: the goodbye link marks it removed', (await office.extensionRemoved(key)).ok && !!row.ext_removed_at);
+  t2 = await office.team(owner);
+  check('team: shows "removed" with when', t2.people.find((p) => p.email === 'emp@demo.test').extension.state === 'removed' && !!t2.people.find((p) => p.email === 'emp@demo.test').extension.removedAt);
+  await office.heartbeat({ chatId: '100', userId: U(2) }, { version: '0.10.0', keyHash: 'b'.repeat(64) });
+  t2 = await office.team(owner);
+  check('reinstalled and checking in again = "active" again', t2.people.find((p) => p.email === 'emp@demo.test').extension.state === 'active');
+}
 check('business name and color', JSON.stringify(await office.business('100')) === JSON.stringify({ name: 'Demo Office', accent: '#3b5bdb' }));
 
 // ---- Team: invite, join, remove

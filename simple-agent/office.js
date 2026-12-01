@@ -123,11 +123,70 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     };
   }
 
+  // The owner's Team list: each person, how much they've used Agent lately, how many Knowledge requests are
+  // waiting on the owner, and whether their Agent extension is checking in (see heartbeat below).
+  const ACTIVE_MS = 15 * 60_000; // checked in within 15 minutes = Agent is running in their browser right now
   async function team(m) {
     if (!enabled || !m?.chatId) return { error: 'unavailable' };
     if (m.role !== 'owner') return { people: [] };
-    const r = await rest(`office_members?chat_id=eq.${m.chatId}&status=neq.removed&select=id,user_id,email,name,role,status,invited_at,joined_at&order=role.desc,email.asc`);
-    return r.ok ? { people: r.rows.map((p) => ({ id: p.user_id || null, memberId: p.id, email: String(p.email), name: p.name || '', role: p.role, status: p.status, invitedAt: p.invited_at, joinedAt: p.joined_at })) } : { error: 'unavailable' };
+    const since = new Date(now() - 30 * 864e5).toISOString();
+    const [r, act, kn] = await Promise.all([
+      rest(`office_members?chat_id=eq.${m.chatId}&status=neq.removed&select=id,user_id,email,name,role,status,invited_at,joined_at,ext_seen_at,ext_version,ext_removed_at&order=role.desc,email.asc`),
+      rest(`office_activity?chat_id=eq.${m.chatId}&ts=gte.${encodeURIComponent(since)}&select=email,ts,outcome,approval&order=ts.desc&limit=2000`),
+      rest(`office_knowledge?chat_id=eq.${m.chatId}&status=eq.pending&select=user_id`),
+    ]);
+    let rr = r;
+    // the extension columns not added yet (office_extension.sql not run): still show the team, without them
+    if (!rr.ok && rr.status === 400) rr = await rest(`office_members?chat_id=eq.${m.chatId}&status=neq.removed&select=id,user_id,email,name,role,status,invited_at,joined_at&order=role.desc,email.asc`);
+    if (!rr.ok) return { error: 'unavailable' };
+    // usage per person (by email, as activity is recorded); a missing table or a hiccup just means "no numbers"
+    const week = now() - 7 * 864e5, use = new Map();
+    for (const a of act.ok ? act.rows : []) {
+      const e = String(a.email || '').toLowerCase(); if (!e) continue;
+      const u = use.get(e) || { tasks30: 0, tasks7: 0, done7: 0, denied7: 0, lastActive: null };
+      const t = Date.parse(a.ts);
+      u.tasks30++;
+      if (t >= week) { u.tasks7++; if (a.outcome === 'done') u.done7++; if (a.approval === 'denied') u.denied7++; }
+      if (!u.lastActive || t > Date.parse(u.lastActive)) u.lastActive = a.ts;
+      use.set(e, u);
+    }
+    const waiting = new Map();
+    for (const k of kn.ok ? kn.rows : []) if (k.user_id) waiting.set(k.user_id, (waiting.get(k.user_id) || 0) + 1);
+    const ext = (p) => {
+      const seen = p.ext_seen_at ? Date.parse(p.ext_seen_at) : 0, gone = p.ext_removed_at ? Date.parse(p.ext_removed_at) : 0;
+      const state = gone && gone >= seen ? 'removed' : !seen ? 'none' : now() - seen < ACTIVE_MS ? 'active' : 'idle';
+      return { state, seenAt: p.ext_seen_at || null, removedAt: state === 'removed' ? p.ext_removed_at : null, version: p.ext_version || null };
+    };
+    return {
+      people: rr.rows.map((p) => ({
+        id: p.user_id || null, memberId: p.id, email: String(p.email), name: p.name || '', role: p.role, status: p.status, invitedAt: p.invited_at, joinedAt: p.joined_at,
+        usage: use.get(String(p.email).toLowerCase()) || { tasks30: 0, tasks7: 0, done7: 0, denied7: 0, lastActive: null },
+        requests: p.user_id ? waiting.get(p.user_id) || 0 : 0,
+        extension: ext(p),
+      })),
+    };
+  }
+
+  // ---- The Agent extension checks in every few minutes while Chrome is open: just "still here", its version,
+  // and a hash of its random install code (nothing about what anyone is browsing). Removing the extension opens
+  // a "goodbye" link with that code, which marks it removed for the owner straight away.
+  const lastBeat = new Map();
+  const HEX64 = /^[0-9a-f]{64}$/;
+  async function heartbeat(m, { version = '', keyHash = '' } = {}) {
+    if (!enabled || !m?.chatId || !UUID_RE.test(String(m.userId)) || !CHAT_RE.test(String(m.chatId))) return { ok: false };
+    const key = HEX64.test(keyHash) ? keyHash : '';
+    const hit = lastBeat.get(m.userId);
+    if (hit && now() - hit.at < 4 * 60_000 && hit.key === key) return { ok: true, skipped: true }; // no need to write every time
+    const body = { ext_seen_at: new Date(now()).toISOString(), ext_version: String(version).replace(/[^0-9.]/g, '').slice(0, 20) || null, ext_removed_at: null, ...(key ? { ext_key_hash: key } : {}) };
+    const r = await rest(`office_members?user_id=eq.${m.userId}&chat_id=eq.${m.chatId}&status=eq.active`, { method: 'PATCH', body, prefer: 'return=minimal' });
+    if (r.ok) { lastBeat.set(m.userId, { at: now(), key }); if (lastBeat.size > 5000) lastBeat.delete(lastBeat.keys().next().value); }
+    return { ok: r.ok };
+  }
+  async function extensionRemoved(keyHash) {
+    if (!enabled || !HEX64.test(String(keyHash))) return { ok: false };
+    const r = await rest(`office_members?ext_key_hash=eq.${keyHash}&status=neq.removed`, { method: 'PATCH', body: { ext_removed_at: new Date(now()).toISOString() }, prefer: 'return=representation' });
+    for (const row of r.ok ? r.rows : []) if (row.user_id) lastBeat.delete(row.user_id);
+    return { ok: r.ok, found: r.ok ? r.rows.length : 0 };
   }
 
   // ---- Team: the owner adds people by email. Each email belongs to ONE office. The person gets an email from
@@ -283,5 +342,5 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     return { ok: true, name: nm };
   }
 
-  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, rename, hasAgent, rulesFor, setRules };
+  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
 }

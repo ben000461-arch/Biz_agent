@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 // The website's Schedule and Agents tabs talk to these doors (next to POST /web/chat):
 //
 //   GET  /web/schedule            the calendar (a week, or ?from=YYYY-MM-DD&days=42 for a month grid) + when agents will run
@@ -96,9 +97,26 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   };
   const bigJson = express.json({ limit: '256kb' }); // a page snapshot is bigger than a normal request
   const planJson = express.json({ limit: '2mb' }); // ...and a plan may also carry one screenshot
-  router.options(['/agent/plan', '/agent/log', '/agent/google'], corsAgent, (_req, res) => res.status(204).end());
+  router.options(['/agent/plan', '/agent/log', '/agent/google', '/agent/heartbeat'], corsAgent, (_req, res) => res.status(204).end());
   router.post('/agent/plan', corsAgent, limitIp, planJson, whoAgent, run((req) => ops.agentPlan(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId)));
   // run one approved Google step (Gmail draft / calendar event) on the person's own Google (officegoogle.js)
+  // the extension checking in (office members only): its version and a hash of its install code, nothing else
+  router.post('/agent/heartbeat', corsAgent, limitIp, json, whoAgent, run(async (req) => {
+    if (!office?.enabled) return { body: { ok: true } };
+    const m = await office.member(req.userId);
+    if (m.error) return { body: { ok: true } }; // not in an office: nothing to report
+    const k = typeof req.body?.k === 'string' && /^[0-9a-f]{64}$/.test(req.body.k) ? crypto.createHash('sha256').update(req.body.k).digest('hex') : '';
+    await office.heartbeat({ ...m, userId: req.userId }, { version: typeof req.body?.v === 'string' ? req.body.v : '', keyHash: k });
+    return { body: { ok: true } };
+  }));
+  // Chrome opens this link when someone removes the extension. The install code in it is the only proof needed
+  // (it's random and only that browser knew it); it just marks the extension "removed" for the office's owner.
+  router.get('/agent/bye', limitIp, async (req, res) => {
+    const k = typeof req.query.k === 'string' && /^[0-9a-f]{64}$/.test(req.query.k) ? req.query.k : '';
+    if (k && office?.enabled) { try { await office.extensionRemoved(crypto.createHash('sha256').update(k).digest('hex')); } catch { /* best effort */ } }
+    res.set({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'referrer-policy': 'no-referrer' });
+    res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent removed</title><body style="font:16px/1.6 system-ui,sans-serif;background:#0b0c0e;color:#e8eaee;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:440px;padding:24px;text-align:center"><h1 style="font-size:20px;margin:0 0 8px">Agent was removed from this browser</h1><p style="color:#a5abb3;margin:0">Your office’s owner can see that it’s no longer installed. If that was a mistake, reinstall Agent from your office dashboard.</p></div></body>');
+  });
   router.post('/agent/google', corsAgent, limitIp, bigJson, whoAgent, run((req) => (ops.agentGoogle ? ops.agentGoogle(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId) : { status: 404, body: { error: 'off' } })));
   router.post('/agent/log', corsAgent, limitIp, bigJson, whoAgent, run((req) => ops.agentLog(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId)));
 
