@@ -42,9 +42,9 @@ export function createWebAuth({ url, key, fetchImpl = globalThis.fetch, timeoutM
     let res;
     try {
       res = await withTimeout(`${base}/auth/v1/user`, { method: 'GET', headers: { apikey: secret, authorization: `Bearer ${token}` } });
-    } catch { return { error: 'unavailable' }; }
+    } catch (e) { return { error: 'unavailable', why: `couldn't reach Supabase sign-in (${String(e?.name || e).slice(0, 40)})` }; }
     if (res.status === 401 || res.status === 403) return { error: 'unauthorized' };
-    if (!res.ok) return { error: 'unavailable' };
+    if (!res.ok) return { error: 'unavailable', why: `Supabase sign-in check answered ${res.status}` };
     let u;
     try { u = await res.json(); } catch { return { error: 'unavailable' }; }
     if (!u || typeof u.id !== 'string' || !UUID_RE.test(u.id)) return { error: 'unauthorized' };

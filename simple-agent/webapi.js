@@ -106,16 +106,18 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   //      business, and only their own work unless they're the owner.
   const whoOffice = async (req, res, next) => {
     try {
-      if (!office?.enabled) return res.status(503).json({ error: 'try again in a moment' });
+      // a 503 always says why in the bot's log (never a token or key), so a failed sign-in is easy to trace
+      const down = (why) => { console.error(`[office] answered 503: ${String(why || 'unknown').slice(0, 160)}`); return res.status(503).json({ error: 'try again in a moment' }); };
+      if (!office?.enabled) return down('office is off (SUPABASE_URL / SUPABASE_SERVICE_KEY missing)');
       const m = /^Bearer\s+(\S+)$/i.exec(req.get('authorization') || '');
       const v = await auth.verify(m ? m[1] : '');
       if (v.error === 'unauthorized') return res.status(401).json({ error: 'sign in again' });
-      if (v.error) return res.status(503).json({ error: 'try again in a moment' });
+      if (v.error) return down(v.why || `sign-in check: ${v.error}`);
       if (!userLimit(v.userId)) return res.status(429).json({ error: 'slow down a little' });
       let member = await office.member(v.userId);
       // first sign-in after an invite: match it by their confirmed email, then look again
       if (member.error === 'not_member' && v.email && (await office.claim(v.userId, v.email, v.emailConfirmed)).ok) member = await office.member(v.userId);
-      if (member.error === 'unavailable') return res.status(503).json({ error: 'try again in a moment' });
+      if (member.error === 'unavailable') return down(member.why || 'office lookup failed');
       if (member.error) {
         // not in an office, but has their own Agent: the page sends them there instead
         const link = await auth.chatFor(v.userId).catch(() => ({}));
