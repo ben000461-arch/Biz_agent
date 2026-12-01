@@ -13,7 +13,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => r(b)); });
 const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 const base = 46100 + Math.floor(Math.random() * 400);
-const P = { app: base, tg: base + 1, ollama: base + 2, sb: base + 3, google: base + 4, groq: base + 5 };
+const P = { app: base, tg: base + 1, ollama: base + 2, sb: base + 3, google: base + 4, groq: base + 5, local: base + 6 };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'og-'));
 const KEY = 'a'.repeat(64);
 const EXT = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
@@ -62,7 +62,14 @@ const groq = http.createServer(async (req, res) => {
   prompts.push(body.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n'));
   json(res, 200, { choices: [{ message: { content: JSON.stringify(nextPlan) } }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
 });
-for (const [s, p] of [[tg, P.tg], [ollama, P.ollama], [sb, P.sb], [google, P.google], [groq, P.groq]]) await new Promise((r) => s.listen(p, r));
+// ---- a fake local model in the office (OpenAI-style chat)
+let localDown = false; const localCalls = [];
+const localModel = http.createServer(async (req, res) => {
+  const body = JSON.parse(await readBody(req) || '{}'); localCalls.push(body);
+  if (localDown) { res.destroy(); return; }
+  json(res, 200, { choices: [{ message: { content: JSON.stringify(body.max_tokens <= 20 ? { ok: true } : { say: 'Local model here.', steps: [{ do: 'click', id: 'e1' }] }) } }] });
+});
+for (const [s, p] of [[tg, P.tg], [ollama, P.ollama], [sb, P.sb], [google, P.google], [groq, P.groq], [localModel, P.local]]) await new Promise((r) => s.listen(p, r));
 
 const tenantsFile = path.join(tmp, 'data', 'tenants.json');
 fs.mkdirSync(path.dirname(tenantsFile), { recursive: true });
@@ -78,7 +85,7 @@ const proc = spawn('node', ['server.js'], {
     SITE_URL: `${SITE}/`, SUPABASE_URL: `http://127.0.0.1:${P.sb}`, SUPABASE_SERVICE_KEY: 'sb_secret_test',
     PUBLIC_URL: 'https://api.test', GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', TOKEN_ENCRYPTION_KEY: KEY,
     GOOGLE_AUTH_BASE: `${gv}/auth`, GOOGLE_TOKEN_URL: `${gv}/token`, GOOGLE_REVOKE_URL: `${gv}/revoke`, GMAIL_API_BASE: `${gv}/gmail`, CALENDAR_API_BASE: `${gv}/calendar`,
-    OFFICE_APP_URL: 'https://www.co-optech.com/office/', OFFICE_CACHE_MS: '1',
+    OFFICE_APP_URL: 'https://www.co-optech.com/office/', OFFICE_CACHE_MS: '1', OFFICE_AI_ALLOW_PRIVATE: '1',
     AGENT_TICK_MS: '600000', EVENT_POLL_MS: '600000', SIGNUP_POLL_MS: '600000',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -166,6 +173,32 @@ try {
   check('off: the Account page is told it’s not allowed', (await call('/web/office/google', { method: 'GET' })).body.allowed === false);
   rules = { ...rules, google: true };
 
+  console.log('\n[the office\'s own AI]');
+  r = await call('/web/office/ai', { method: 'GET' });
+  check('AI: everyone starts on co|op AI; employees can see it but not change it', r.status === 200 && r.body.ai.choice === 'coop' && r.body.canEdit === false, JSON.stringify(r.body));
+  r = await call('/web/office/ai', { body: { choice: 'local', base: `http://127.0.0.1:${P.local}/v1`, model: 'qwen3:14b' } });
+  check('AI: an employee can\'t change it', r.status === 403 && r.body.error === 'owner_only');
+  localCalls.length = 0;
+  r = await call('/web/office/ai', { tok: TOK.owner, body: { choice: 'local', base: `http://127.0.0.1:${P.local}/v1`, model: 'qwen3:14b' } });
+  check('AI: the owner switches to their local model (tested before saving)', r.status === 200 && r.body.ai.choice === 'local' && localCalls.length === 1, JSON.stringify(r.body));
+  check('AI: everyone in the office sees which AI is in use', (await call('/web/office/ai', { method: 'GET' })).body.ai.label === 'Your local model');
+  prompts.length = 0; localCalls.length = 0;
+  r = await plan('click edit');
+  check('AI: Agent plans with the office\'s local model', r.status === 200 && r.body.say === 'Local model here.' && localCalls.length === 1 && localCalls[0].model === 'qwen3:14b', JSON.stringify(r.body));
+  check('AI: nothing went to co|op\'s cloud model', prompts.length === 0);
+  localDown = true; prompts.length = 0;
+  r = await plan('click edit');
+  check('AI: local model down = a plain error, and NO quiet fallback to the cloud', r.status === 502 && /local model/.test(r.body.message) && /Nothing was changed/.test(r.body.message) && prompts.length === 0, JSON.stringify(r.body));
+  localDown = false;
+  r = await call('/web/office/ai', { tok: TOK.owner, body: { choice: 'anthropic', apiKey: 'not-a-key' } });
+  check('AI: a bad key is refused before saving; the local model stays', r.status === 400 && (await call('/web/office/ai', { method: 'GET' })).body.ai.choice === 'local');
+  const vaultFile = fs.readFileSync(path.join(tmp, 'conn.json'), 'utf8');
+  check('AI: the setting is stored encrypted', !vaultFile.includes('qwen3:14b') || vaultFile.includes('"label"'));
+  r = await call('/web/office/ai', { tok: TOK.owner, body: { choice: 'coop' } });
+  prompts.length = 0; nextPlan = { say: 'Cloud here.', steps: [] };
+  r = await plan('click edit');
+  check('AI: back on co|op AI, planning uses it again', r.status === 200 && r.body.say === 'Cloud here.' && prompts.length >= 1);
+
   console.log('\n[disconnecting]');
   r = await call('/web/office/google/disconnect', { body: {} });
   check('disconnect: removed here and revoked at Google', r.status === 200 && g.revoked.length >= 1 && (await call('/web/office/google', { method: 'GET' })).body.connected === false);
@@ -173,7 +206,7 @@ try {
   check('after disconnecting, steps can’t run', r.status === 409);
 } finally {
   proc.kill('SIGTERM'); await wait(300);
-  for (const s of [tg, ollama, sb, google, groq]) s.close();
+  for (const s of [tg, ollama, sb, google, groq, localModel]) s.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 // The website's Schedule and Agents tabs talk to these doors (next to POST /web/chat):
 //
 //   GET  /web/schedule            the calendar (a week, or ?from=YYYY-MM-DD&days=42 for a month grid) + when agents will run
@@ -58,7 +59,10 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
       if (!userLimit(v.userId)) return res.status(429).json({ error: 'slow down a little' });
       let link = await auth.chatFor(v.userId, { agent });
       // someone an office invited, signing in to the extension before the dashboard: link them now
-      if (link.error === 'unlinked' && agent && office?.enabled && v.email && (await office.claim(v.userId, v.email, v.emailConfirmed)).ok) link = await auth.chatFor(v.userId, { agent });
+      if (link.error === 'unlinked' && agent && office?.enabled && v.email) {
+        const c = await office.claim(v.userId, v.email, v.emailConfirmed);
+        if (c.ok) { if (c.joined) void Promise.resolve(ops.officeSeatsChanged?.(c.chatId)).catch(() => {}); link = await auth.chatFor(v.userId, { agent }); }
+      }
       if (link.error === 'unavailable') return res.status(503).json({ error: 'try again in a moment' });
       if (link.error === 'employee') return res.status(403).json({ error: 'owner_only', message: 'This part belongs to your office’s owner.' });
       const tenant = link.chatId ? getTenant(link.chatId) : null;
@@ -96,9 +100,26 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   };
   const bigJson = express.json({ limit: '256kb' }); // a page snapshot is bigger than a normal request
   const planJson = express.json({ limit: '2mb' }); // ...and a plan may also carry one screenshot
-  router.options(['/agent/plan', '/agent/log', '/agent/google'], corsAgent, (_req, res) => res.status(204).end());
+  router.options(['/agent/plan', '/agent/log', '/agent/google', '/agent/heartbeat'], corsAgent, (_req, res) => res.status(204).end());
   router.post('/agent/plan', corsAgent, limitIp, planJson, whoAgent, run((req) => ops.agentPlan(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId)));
   // run one approved Google step (Gmail draft / calendar event) on the person's own Google (officegoogle.js)
+  // the extension checking in (office members only): its version and a hash of its install code, nothing else
+  router.post('/agent/heartbeat', corsAgent, limitIp, json, whoAgent, run(async (req) => {
+    if (!office?.enabled) return { body: { ok: true } };
+    const m = await office.member(req.userId);
+    if (m.error) return { body: { ok: true } }; // not in an office: nothing to report
+    const k = typeof req.body?.k === 'string' && /^[0-9a-f]{64}$/.test(req.body.k) ? crypto.createHash('sha256').update(req.body.k).digest('hex') : '';
+    await office.heartbeat({ ...m, userId: req.userId }, { version: typeof req.body?.v === 'string' ? req.body.v : '', keyHash: k });
+    return { body: { ok: true } };
+  }));
+  // Chrome opens this link when someone removes the extension. The install code in it is the only proof needed
+  // (it's random and only that browser knew it); it just marks the extension "removed" for the office's owner.
+  router.get('/agent/bye', limitIp, async (req, res) => {
+    const k = typeof req.query.k === 'string' && /^[0-9a-f]{64}$/.test(req.query.k) ? req.query.k : '';
+    if (k && office?.enabled) { try { await office.extensionRemoved(crypto.createHash('sha256').update(k).digest('hex')); } catch { /* best effort */ } }
+    res.set({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'referrer-policy': 'no-referrer' });
+    res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent removed</title><body style="font:16px/1.6 system-ui,sans-serif;background:#0b0c0e;color:#e8eaee;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:440px;padding:24px;text-align:center"><h1 style="font-size:20px;margin:0 0 8px">Agent was removed from this browser</h1><p style="color:#a5abb3;margin:0">Your office’s owner can see that it’s no longer installed. If that was a mistake, reinstall Agent from your office dashboard.</p></div></body>');
+  });
   router.post('/agent/google', corsAgent, limitIp, bigJson, whoAgent, run((req) => (ops.agentGoogle ? ops.agentGoogle(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId) : { status: 404, body: { error: 'off' } })));
   router.post('/agent/log', corsAgent, limitIp, bigJson, whoAgent, run((req) => ops.agentLog(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId)));
 
@@ -116,7 +137,10 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
       if (!userLimit(v.userId)) return res.status(429).json({ error: 'slow down a little' });
       let member = await office.member(v.userId);
       // first sign-in after an invite: match it by their confirmed email, then look again
-      if (member.error === 'not_member' && v.email && (await office.claim(v.userId, v.email, v.emailConfirmed)).ok) member = await office.member(v.userId);
+      if (member.error === 'not_member' && v.email) {
+        const c = await office.claim(v.userId, v.email, v.emailConfirmed);
+        if (c.ok) { if (c.joined) void Promise.resolve(ops.officeSeatsChanged?.(c.chatId)).catch(() => {}); member = await office.member(v.userId); }
+      }
       if (member.error === 'unavailable') return down(member.why || 'office lookup failed');
       if (member.error) {
         // not in an office, but has their own Agent: the page sends them there instead
@@ -132,7 +156,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     }
   };
   const person = (req) => (/^[0-9a-f-]{36}$/i.test(String(req.query.person || '')) ? String(req.query.person) : '');
-  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect'], cors, (_req, res) => res.status(204).end());
+  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage'], cors, (_req, res) => res.status(204).end());
   router.get('/office/me', cors, limitIp, whoOffice, run(async (req) => {
     const b = await office.business(req.member.chatId);
     // only an owner whose business also signed up for Agent gets the link over to the Agent dashboard
@@ -181,6 +205,8 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   const inviteOpts = { redirectTo: siteOrigin ? `${siteOrigin}/office/` : undefined };
   router.post('/office/team/invite', cors, limitIp, json, whoOffice, run(async (req) => {
     const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const gate = ops.officeSeatGate ? await ops.officeSeatGate(req.member, b) : null; // Managed: the owner OKs the extra cost first
+    if (gate) return gate;
     const biz = await office.business(req.member.chatId);
     return teamOut(await office.invite(req.member, { email: b.email, name: b.name }, { ...inviteOpts, office: biz?.name }));
   }));
@@ -191,6 +217,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   router.post('/office/team/remove', cors, limitIp, json, whoOffice, run(async (req) => {
     const r = await office.remove(req.member, String(req.body?.memberId ?? ''));
     if (r.ok && r.userId) { auth.forgetLink?.(r.userId); ops.forgetPersonGoogle?.(r.userId); } // cut the extension off right away, and their Google goes too
+    if (r.ok) void Promise.resolve(ops.officeSeatsChanged?.(req.member.chatId)).catch(() => {}); // Managed: one less person on the bill
     return r.error ? teamOut(r) : { body: { ok: true } };
   }));
   // ---- Rules (rules.js): everyone in the office can read them; only the owner changes them.
@@ -212,8 +239,19 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     return { body: { ok: true, rules: r.rules } };
   }));
 
+  // ---- Which AI the office's Agent uses (officeai.js). Keys go in, never come back out.
+  router.get('/office/ai', cors, limitIp, whoOffice, run((req) => (ops.officeAI ? ops.officeAI(req.member) : { body: { available: false } })));
+  router.post('/office/ai', cors, limitIp, json, whoOffice, run((req) => (ops.officeAISet ? ops.officeAISet(req.member, req.body) : { status: 404, body: { error: 'off' } })));
+
   // ---- Google: each person connects their own (officegoogle.js). The owner can turn it off in Rules.
   const noGoogle = { status: 404, body: { error: 'off', message: 'Google isn’t set up yet.' } };
+  router.get('/office/usage', cors, limitIp, whoOffice, run(async (req) => {
+    const u = await office.usage(req.member);
+    return u.error ? { status: 503, body: { error: 'unavailable', message: 'Couldn’t load usage right now.' } } : { body: u };
+  }));
+  router.get('/office/billing', cors, limitIp, whoOffice, run((req) => (ops.officeBilling ? ops.officeBilling(req.member) : { body: { available: false } })));
+  router.post('/office/billing/checkout', cors, limitIp, json, whoOffice, run((req) => (ops.officeBillingCheckout ? ops.officeBillingCheckout(req.member, req.body) : { status: 404, body: { error: 'off' } })));
+  router.post('/office/billing/portal', cors, limitIp, json, whoOffice, run((req) => (ops.officeBillingPortal ? ops.officeBillingPortal(req.member) : { status: 404, body: { error: 'off' } })));
   router.get('/office/google', cors, limitIp, whoOffice, run((req) => (ops.officeGoogle ? ops.officeGoogle(req.member) : { body: { available: false } })));
   router.post('/office/google/connect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGoogleConnect ? ops.officeGoogleConnect(req.member) : noGoogle)));
   router.post('/office/google/disconnect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGoogleDisconnect ? ops.officeGoogleDisconnect(req.member) : noGoogle)));

@@ -60,6 +60,7 @@ import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
 import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep } from './officegoogle.js';
+import { createOfficeAI } from './officeai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2529,7 +2530,9 @@ let PDFJS = null, MAMMOTH = null;
 try { PDFJS = await import('pdfjs-dist/legacy/build/pdf.mjs'); } catch { console.warn('[knowledge] PDF reader not installed (npm i pdfjs-dist): PDFs are off'); }
 try { MAMMOTH = (await import('mammoth')).default; } catch { console.warn('[knowledge] Word reader not installed (npm i mammoth): Word files are off'); }
 const knowledge = createKnowledge({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY, xlsx: XLSX, pdf: PDFJS, docx: MAMMOTH });
-mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
+// which AI each office's Agent uses: co|op's (default), their own Claude/OpenAI key, or their own local model (officeai.js)
+const officeAI = createOfficeAI({ vault, allowPrivate: process.env.OFFICE_AI_ALLOW_PRIVATE === '1' });
+const billing = mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
 const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, adminId: ADMIN_ID, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), describeChat: (chatId) => store.get(chatId)?.name || store.get(chatId)?.business || '', log: console.log });
 const toolConn = mountToolConn(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), log: console.log });
 console.log('Tool connections: ' + (toolConn.enabled ? 'on' : 'off (set TOOLCONN_KEY)'));
@@ -2608,8 +2611,20 @@ const webOps = {
     // fails) plan from the list alone, exactly as before. The picture is used for this one call and never kept.
     const shot = cleanShot(b.screenshot);
     let data, saw = false;
+    // an office that chose its own AI (its key, or its local model) plans with that and nothing else: if it fails,
+    // Agent says so and stops. It never quietly sends the page to co|op's cloud instead.
+    const own = rules && officeAI.enabled ? officeAI.forOffice(tenant.chatId) : null;
+    if (own) {
+      const { system, user } = planPrompt(c.snapshot, request, history, round, extra);
+      try {
+        data = extractJson(await own.ask({ system, user, json: true, maxTokens: 3000 }));
+      } catch (e) {
+        const msg = e?.userFacing ? e.message : `${own.label} sent back an answer Agent couldn’t read.`;
+        return { status: e?.code === 'busy' ? 429 : 502, body: { error: 'office_ai', message: `${msg} Nothing was changed. (Your office uses its own AI; the owner can check it on the Rules page.)` } };
+      }
+    }
     const seeTiers = [...(llm.available('agent') && process.env.AGENT_MODEL_SEES === '1' ? ['agent'] : []), ...(llm.available('vision') ? ['vision'] : [])];
-    if (shot && seeTiers.length && process.env.AGENT_SCREENSHOTS !== 'off') {
+    if (!own && shot && seeTiers.length && process.env.AGENT_SCREENSHOTS !== 'off') {
       const p = planPrompt(c.snapshot, request, history, round, { screenshot: true, ...extra });
       try {
         const r = await als.run(ctx, () => llm.call({ tiers: seeTiers, role: 'writer', system: p.system, user: p.user, image: shot, json: true, maxTokens: 3000, timeoutMs: 45_000 }));
@@ -2694,6 +2709,66 @@ const webOps = {
       if (err instanceof NeedsReconnect || err instanceof NeedsMoreAccess) return { status: 409, body: { error: 'reconnect', message: 'Your Google connection needs to be set up again. Reconnect it on your Account page. Nothing was saved.' } };
       return { status: 502, body: { error: 'google', message: 'Google didn’t answer just now. Nothing was saved. Try again in a minute.' } };
     }
+  },
+  // ---- Office: which AI the office's Agent uses (owner sets it; everyone in the office can see which)
+  async officeAI(member) {
+    return { body: { available: officeAI.enabled, ai: officeAI.describe(member.chatId), canEdit: member.role === 'owner' && officeAI.enabled } };
+  },
+  async officeAISet(member, b) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can change which AI Agent uses.' } };
+    const r = await officeAI.set(member.chatId, b && typeof b === 'object' ? b : {});
+    if (r.error) return { status: r.error === 'unavailable' ? 503 : 400, body: { error: r.error, message: r.message } };
+    logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_ai', status: 'done', detail: r.ai.choice });
+    return { body: { ok: true, ai: r.ai } };
+  },
+  // ---- Office: the office's plan (everyone sees which; only the owner can buy or manage it)
+  async officeBilling(member) {
+    try {
+      const st = await billing.office.status(member.chatId);
+      const people = st.available ? await office.activeCount(member.chatId) : null;
+      return { body: { ...st, people, canManage: member.role === 'owner' && Boolean(st.available) } };
+    } catch (err) { console.error('[billing] office status failed:', err?.message || 'Error'); return { status: 503, body: { error: 'unavailable', message: 'Couldn’t load your plan right now. Try again in a moment.' } }; }
+  },
+  async officeBillingCheckout(member, b) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can pick a plan.' } };
+    try {
+      const r = await billing.office.checkout(member.chatId, { plan: String(b?.plan || ''), email: member.email, seats: (await office.activeCount(member.chatId)) || 1 });
+      if (r.error === 'off') return { status: 404, body: { error: 'off', message: 'Plans aren’t set up yet. Email us and we’ll get you started.' } };
+      if (r.error === 'unknown_plan') return { status: 400, body: { error: 'unknown_plan', message: 'That plan isn’t available yet. Email us and we’ll set it up with you.' } };
+      if (r.error === 'already') return { status: 409, body: { error: 'already', message: 'Your office already has a plan. Use Manage billing to change it.' } };
+      logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_checkout', status: 'started', detail: String(b?.plan || '') });
+      return { body: { url: r.url } };
+    } catch (err) { console.error('[billing] office checkout failed:', err?.message || 'Error'); return { status: 502, body: { error: 'stripe', message: 'Couldn’t open checkout right now. Try again in a moment.' } }; }
+  },
+  // Managed: inviting someone adds a person to the bill once they join, so the owner says yes first.
+  // Returns null to let the invite go ahead, or an answer that asks the dashboard to confirm.
+  async officeSeatGate(member, b) {
+    if (member.role !== 'owner' || !billing.office.enabled || b?.approveCost === true) return null;
+    let plan = null;
+    try { plan = await billing.office.planOf(member.chatId); } catch { return { status: 503, body: { error: 'unavailable', message: 'Couldn’t check your plan right now. Try again in a moment.' } }; }
+    if (plan !== 'managed') return null;
+    let seatCents = null;
+    try { seatCents = (await billing.office.status(member.chatId)).prices?.seat?.cents ?? null; } catch { /* shown without an amount */ }
+    const people = await office.activeCount(member.chatId);
+    return { status: 409, body: { error: 'confirm_cost', seatCents, people, message: 'Adding someone on Managed adds one person to your monthly bill when they join.' } };
+  },
+  // someone joined or was removed: keep Managed's per-person count in step (no-op on other plans)
+  async officeSeatsChanged(chatId) {
+    if (!billing.office.enabled) return;
+    try {
+      const n = await office.activeCount(chatId);
+      if (n == null) return;
+      await billing.office.setSeats(chatId, n);
+    } catch (err) { console.error('[billing] people count update failed:', err?.message || 'Error'); }
+  },
+  async officeBillingPortal(member) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can manage billing.' } };
+    try {
+      const r = await billing.office.portal(member.chatId);
+      if (r.error === 'off') return { status: 404, body: { error: 'off', message: 'Plans aren’t set up yet.' } };
+      if (r.error === 'no_billing') return { status: 409, body: { error: 'no_billing', message: 'There’s no card on file yet. Pick a plan first.' } };
+      return { body: { url: r.url } };
+    } catch (err) { console.error('[billing] office portal failed:', err?.message || 'Error'); return { status: 502, body: { error: 'stripe', message: 'Couldn’t open billing right now. Try again in a moment.' } }; }
   },
   // ---- Office: each person's own Google (Account page)
   async officeGoogle(member) {
