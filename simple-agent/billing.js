@@ -292,6 +292,7 @@ export function mountBilling(app, {
         plan: live ? row.plan : null, status: row?.status || null, label: live ? OFFICE_LABEL[row.plan] || row.plan : null,
         seats: live && row.plan === 'managed' ? Number(row.seats || 0) : null,
         periodEnd: live ? row.current_period_end || null : null, cancelAtEnd: live ? Boolean(row.cancel_at_end) : false,
+        setupPaidAt: live && row.plan === 'local' ? row.setup_paid_at || null : null,
         hasBilling: Boolean(row?.stripe_customer_id),
         offers: { ...offerOn },
         prices: await officePrices(),

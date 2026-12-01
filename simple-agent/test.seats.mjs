@@ -65,6 +65,18 @@ plan = 'cloud';
 r = await call('/office/team/invite', 'tok-owner-123456789', { email: 'lee@demo.test' });
 check('Connect/Private: invites go straight out, no cost question', r.status === 200);
 
+// usage card: counts only, owner sees the office, employees only themselves
+db.office_activity = [
+  { chat_id: '100', user_id: U(1), outcome: 'done', approval: 'approved', request: 'secret words' },
+  { chat_id: '100', user_id: U(2), outcome: 'done', approval: 'auto' },
+  { chat_id: '100', user_id: U(2), outcome: 'failed', approval: 'approved' },
+];
+r = await call('/office/usage', 'tok-owner-123456789'); b = await r.json();
+check('usage (owner): office totals and their own', r.status === 200 && b.office.tasks === 3 && b.office.done === 2 && b.office.needsLook === 1 && b.office.activePeople === 2 && b.mine.tasks === 1, b);
+check('usage: never returns what anyone asked for', !JSON.stringify(b).includes('secret words'));
+const sam = await office.usage({ chatId: '100', userId: U(2), role: 'employee' });
+check('usage (employee): only their own, no office totals', sam.office === null && sam.mine.tasks === 2 && sam.mine.needsLook === 1, sam);
+
 srv.close();
 console.log(`\nseats: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

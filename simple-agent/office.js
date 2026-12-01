@@ -123,6 +123,28 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     };
   }
 
+  // The Account page's usage card: this calendar month (server time). Everyone sees their own; the owner also
+  // sees the whole office. Counts only: never requests, sites or anything typed.
+  async function usage(m) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    const d = new Date(now()); const since = new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
+    const q = [`chat_id=eq.${m.chatId}`, `ts=gte.${encodeURIComponent(since)}`, 'select=user_id,outcome,approval', 'limit=5000'];
+    if (m.role !== 'owner') q.push(`user_id=eq.${m.userId}`);
+    const r = await rest(`office_activity?${q.join('&')}`);
+    if (!r.ok) return { error: 'unavailable' };
+    const tally = (rows) => ({
+      tasks: rows.length,
+      done: rows.filter((x) => x.outcome === 'done').length,
+      needsLook: rows.filter((x) => x.outcome === 'failed' || x.outcome === 'partial').length,
+      approved: rows.filter((x) => x.approval === 'approved').length,
+    });
+    const mine = tally(r.rows.filter((x) => x.user_id === m.userId));
+    const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; // the server's month, so every browser shows the same one
+    if (m.role !== 'owner') return { since, month, mine, office: null };
+    const people = new Set(r.rows.map((x) => x.user_id).filter(Boolean)).size;
+    return { since, month, mine, office: { ...tally(r.rows), activePeople: people }, capped: r.rows.length >= 5000 };
+  }
+
   // The owner's Team list: each person, how much they've used Agent lately, how many Knowledge requests are
   // waiting on the owner, and whether their Agent extension is checking in (see heartbeat below).
   const ACTIVE_MS = 15 * 60_000; // checked in within 15 minutes = Agent is running in their browser right now
@@ -351,5 +373,5 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     return { ok: true, name: nm };
   }
 
-  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
+  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
 }
