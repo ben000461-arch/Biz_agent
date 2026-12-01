@@ -7,7 +7,8 @@ create table if not exists public.office_billing (
   stripe_customer_id     text,
   stripe_subscription_id text,
   status                 text,             -- Stripe's word: active, trialing, past_due, canceled, ...
-  plan                   text check (plan is null or plan in ('cloud', 'local')),
+  plan                   text check (plan is null or plan in ('cloud', 'managed', 'local')),
+  seats                  integer check (seats is null or seats between 0 and 500),   -- Managed: people on the bill
   current_period_end     timestamptz,
   cancel_at_end          boolean not null default false,
   setup_paid_at          timestamptz,      -- local model: when the one-time setup was paid (schedule the install)

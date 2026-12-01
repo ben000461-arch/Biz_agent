@@ -2725,19 +2725,41 @@ const webOps = {
   async officeBilling(member) {
     try {
       const st = await billing.office.status(member.chatId);
-      return { body: { ...st, canManage: member.role === 'owner' && Boolean(st.available) } };
+      const people = st.available ? await office.activeCount(member.chatId) : null;
+      return { body: { ...st, people, canManage: member.role === 'owner' && Boolean(st.available) } };
     } catch (err) { console.error('[billing] office status failed:', err?.message || 'Error'); return { status: 503, body: { error: 'unavailable', message: 'Couldn’t load your plan right now. Try again in a moment.' } }; }
   },
   async officeBillingCheckout(member, b) {
     if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can pick a plan.' } };
     try {
-      const r = await billing.office.checkout(member.chatId, { plan: String(b?.plan || ''), email: member.email });
+      const r = await billing.office.checkout(member.chatId, { plan: String(b?.plan || ''), email: member.email, seats: (await office.activeCount(member.chatId)) || 1 });
       if (r.error === 'off') return { status: 404, body: { error: 'off', message: 'Plans aren’t set up yet. Email us and we’ll get you started.' } };
       if (r.error === 'unknown_plan') return { status: 400, body: { error: 'unknown_plan', message: 'That plan isn’t available yet. Email us and we’ll set it up with you.' } };
       if (r.error === 'already') return { status: 409, body: { error: 'already', message: 'Your office already has a plan. Use Manage billing to change it.' } };
       logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_checkout', status: 'started', detail: String(b?.plan || '') });
       return { body: { url: r.url } };
     } catch (err) { console.error('[billing] office checkout failed:', err?.message || 'Error'); return { status: 502, body: { error: 'stripe', message: 'Couldn’t open checkout right now. Try again in a moment.' } }; }
+  },
+  // Managed: inviting someone adds a person to the bill once they join, so the owner says yes first.
+  // Returns null to let the invite go ahead, or an answer that asks the dashboard to confirm.
+  async officeSeatGate(member, b) {
+    if (member.role !== 'owner' || !billing.office.enabled || b?.approveCost === true) return null;
+    let plan = null;
+    try { plan = await billing.office.planOf(member.chatId); } catch { return { status: 503, body: { error: 'unavailable', message: 'Couldn’t check your plan right now. Try again in a moment.' } }; }
+    if (plan !== 'managed') return null;
+    let seatCents = null;
+    try { seatCents = (await billing.office.status(member.chatId)).prices?.seat?.cents ?? null; } catch { /* shown without an amount */ }
+    const people = await office.activeCount(member.chatId);
+    return { status: 409, body: { error: 'confirm_cost', seatCents, people, message: 'Adding someone on Managed adds one person to your monthly bill when they join.' } };
+  },
+  // someone joined or was removed: keep Managed's per-person count in step (no-op on other plans)
+  async officeSeatsChanged(chatId) {
+    if (!billing.office.enabled) return;
+    try {
+      const n = await office.activeCount(chatId);
+      if (n == null) return;
+      await billing.office.setSeats(chatId, n);
+    } catch (err) { console.error('[billing] people count update failed:', err?.message || 'Error'); }
   },
   async officeBillingPortal(member) {
     if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can manage billing.' } };

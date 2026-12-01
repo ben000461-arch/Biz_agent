@@ -59,7 +59,10 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
       if (!userLimit(v.userId)) return res.status(429).json({ error: 'slow down a little' });
       let link = await auth.chatFor(v.userId, { agent });
       // someone an office invited, signing in to the extension before the dashboard: link them now
-      if (link.error === 'unlinked' && agent && office?.enabled && v.email && (await office.claim(v.userId, v.email, v.emailConfirmed)).ok) link = await auth.chatFor(v.userId, { agent });
+      if (link.error === 'unlinked' && agent && office?.enabled && v.email) {
+        const c = await office.claim(v.userId, v.email, v.emailConfirmed);
+        if (c.ok) { if (c.joined) void Promise.resolve(ops.officeSeatsChanged?.(c.chatId)).catch(() => {}); link = await auth.chatFor(v.userId, { agent }); }
+      }
       if (link.error === 'unavailable') return res.status(503).json({ error: 'try again in a moment' });
       if (link.error === 'employee') return res.status(403).json({ error: 'owner_only', message: 'This part belongs to your office’s owner.' });
       const tenant = link.chatId ? getTenant(link.chatId) : null;
@@ -134,7 +137,10 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
       if (!userLimit(v.userId)) return res.status(429).json({ error: 'slow down a little' });
       let member = await office.member(v.userId);
       // first sign-in after an invite: match it by their confirmed email, then look again
-      if (member.error === 'not_member' && v.email && (await office.claim(v.userId, v.email, v.emailConfirmed)).ok) member = await office.member(v.userId);
+      if (member.error === 'not_member' && v.email) {
+        const c = await office.claim(v.userId, v.email, v.emailConfirmed);
+        if (c.ok) { if (c.joined) void Promise.resolve(ops.officeSeatsChanged?.(c.chatId)).catch(() => {}); member = await office.member(v.userId); }
+      }
       if (member.error === 'unavailable') return down(member.why || 'office lookup failed');
       if (member.error) {
         // not in an office, but has their own Agent: the page sends them there instead
@@ -199,6 +205,8 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   const inviteOpts = { redirectTo: siteOrigin ? `${siteOrigin}/office/` : undefined };
   router.post('/office/team/invite', cors, limitIp, json, whoOffice, run(async (req) => {
     const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const gate = ops.officeSeatGate ? await ops.officeSeatGate(req.member, b) : null; // Managed: the owner OKs the extra cost first
+    if (gate) return gate;
     const biz = await office.business(req.member.chatId);
     return teamOut(await office.invite(req.member, { email: b.email, name: b.name }, { ...inviteOpts, office: biz?.name }));
   }));
@@ -209,6 +217,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   router.post('/office/team/remove', cors, limitIp, json, whoOffice, run(async (req) => {
     const r = await office.remove(req.member, String(req.body?.memberId ?? ''));
     if (r.ok && r.userId) { auth.forgetLink?.(r.userId); ops.forgetPersonGoogle?.(r.userId); } // cut the extension off right away, and their Google goes too
+    if (r.ok) void Promise.resolve(ops.officeSeatsChanged?.(req.member.chatId)).catch(() => {}); // Managed: one less person on the bill
     return r.error ? teamOut(r) : { body: { ok: true } };
   }));
   // ---- Rules (rules.js): everyone in the office can read them; only the owner changes them.

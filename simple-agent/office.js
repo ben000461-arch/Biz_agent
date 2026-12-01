@@ -287,14 +287,23 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     const row = found.row;
     if (!row || row.status === 'removed' || (row.user_id && row.user_id !== userId)) return { ok: false };
     if (!CHAT_RE.test(String(row.chat_id))) return { ok: false };
+    let joined = false;
     if (!row.user_id || row.status !== 'active') {
       const up = await rest(`office_members?id=eq.${row.id}&status=neq.removed`, { method: 'PATCH', body: { user_id: userId, status: 'active', joined_at: new Date(now()).toISOString() }, prefer: 'return=minimal' });
       if (!up.ok) return { ok: false };
+      joined = true;
     }
     // the extension's link (never overwrites a link this login already has)
     await rest('tenant_users', { method: 'POST', body: { user_id: userId, chat_id: String(row.chat_id) }, prefer: 'return=minimal,resolution=ignore-duplicates' });
     forget(userId);
-    return { ok: true, chatId: String(row.chat_id) };
+    return { ok: true, chatId: String(row.chat_id), joined };
+  }
+
+  // ---- how many people have joined this office (what Managed bills for). null = couldn't tell.
+  async function activeCount(chatId) {
+    if (!enabled || !CHAT_RE.test(String(chatId))) return null;
+    const r = await rest(`office_members?chat_id=eq.${chatId}&status=eq.active&select=id`);
+    return r.ok && Array.isArray(r.rows) ? r.rows.length : null;
   }
 
   // ---- Does this business also have its own Agent (signed up for it, so it has a plan)? Unknown = no:
@@ -342,5 +351,5 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     return { ok: true, name: nm };
   }
 
-  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
+  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
 }

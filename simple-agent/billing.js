@@ -5,9 +5,12 @@
 //   POST /stripe-webhook         (called by Stripe, signature checked)       -> plans and top-up credits
 //
 // Office AI plans (one per office, owner buys them from the Office dashboard; routes live in webapi.js):
-//   cloud: co|op private cloud, monthly (STRIPE_PRICE_OFFICE_CLOUD)
-//   local: a local model on a device in the office: one-time setup (STRIPE_PRICE_OFFICE_LOCAL_SETUP)
-//          plus a lower monthly fee (STRIPE_PRICE_OFFICE_LOCAL). Both go on the same Checkout page.
+//   cloud   = "Connect": their own AI provider, monthly (STRIPE_PRICE_OFFICE_CLOUD)
+//   managed = "Managed": co|op pays the AI. A monthly base (STRIPE_PRICE_OFFICE_MANAGED) plus one
+//             per-person price (STRIPE_PRICE_OFFICE_SEAT) whose quantity follows the people who joined.
+//             The owner approves each added person before the invite goes out (server.js officeSeatGate).
+//   local   = "Private": a local model on a device in the office: monthly (STRIPE_PRICE_OFFICE_LOCAL)
+//             plus the one-time device and setup (STRIPE_PRICE_OFFICE_LOCAL_SETUP), same Checkout page.
 //   Saved in office_billing (supabase/office_billing.sql), never in billing_accounts, so an office and an
 //   old Agent plan on the same chat id never overwrite each other.
 //
@@ -26,8 +29,8 @@ const LIVE_STATUSES = ['active', 'trialing', 'past_due'];
 const DEAD_STATUSES = ['canceled', 'unpaid', 'incomplete_expired'];
 const SIG_TOLERANCE_S = 300;
 const PLAN_LABEL = { starter: 'Starter ($19/mo)', pro: 'Pro ($49/mo)', business: 'Business ($99/mo)' };
-const OFFICE_PLANS = ['cloud', 'local'];
-const OFFICE_LABEL = { cloud: 'Office AI: private cloud', local: 'Office AI: local model' };
+const OFFICE_PLANS = ['cloud', 'managed', 'local'];
+const OFFICE_LABEL = { cloud: 'Connect', managed: 'Managed', local: 'Private' };
 export function cleanOfficeUrl(v) {
   try { const u = new URL(String(v || 'https://www.co-optech.com/office/')); if (/^https?:$/.test(u.protocol)) return u.href.split(/[?#]/)[0]; } catch { /* fall through */ }
   return 'https://www.co-optech.com/office/';
@@ -97,7 +100,7 @@ export function mountBilling(app, {
   const secretKey = String(env.STRIPE_SECRET_KEY || '').trim();
   const webhookSecret = String(env.STRIPE_WEBHOOK_SECRET || '').trim();
   const prices = { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS, topup: env.STRIPE_PRICE_TOPUP };
-  const oprices = { cloud: env.STRIPE_PRICE_OFFICE_CLOUD, local: env.STRIPE_PRICE_OFFICE_LOCAL, setup: env.STRIPE_PRICE_OFFICE_LOCAL_SETUP };
+  const oprices = { cloud: env.STRIPE_PRICE_OFFICE_CLOUD, managed: env.STRIPE_PRICE_OFFICE_MANAGED, seat: env.STRIPE_PRICE_OFFICE_SEAT, local: env.STRIPE_PRICE_OFFICE_LOCAL, setup: env.STRIPE_PRICE_OFFICE_LOCAL_SETUP };
   for (const k of Object.keys(oprices)) oprices[k] = String(oprices[k] || '').trim();
   const officePlanByPrice = Object.fromEntries(OFFICE_PLANS.filter((k) => oprices[k]).map((k) => [oprices[k], k]));
   const officeUrl = cleanOfficeUrl(env.OFFICE_APP_URL);
@@ -107,8 +110,11 @@ export function mountBilling(app, {
   const sbBase = String(supabaseUrl || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
   const sbKey = String(supabaseKey || '').trim();
   const enabled = Boolean(secretKey && sbBase && sbKey && auth && entitlements && prices.starter);
-  const officeOn = Boolean(secretKey && sbBase && sbKey && oprices.cloud);
-  const localOn = Boolean(officeOn && oprices.local && oprices.setup);
+  const connectOn = Boolean(oprices.cloud);
+  const managedOn = Boolean(oprices.managed && oprices.seat);
+  const localOn = Boolean(oprices.local && oprices.setup);
+  const officeOn = Boolean(secretKey && sbBase && sbKey && (connectOn || managedOn || localOn));
+  const offerOn = { cloud: connectOn, managed: managedOn, local: localOn };
 
   // -- small clients
   const timed = async (url, opts, ms = 10000) => {
@@ -216,7 +222,7 @@ export function mountBilling(app, {
   }
   // -- Office plans: office_billing (chat_id -> Stripe customer/subscription for that office)
   async function officeGet(chatId) {
-    const res = await sb(`office_billing?chat_id=eq.${eq(chatId)}&select=chat_id,stripe_customer_id,stripe_subscription_id,status,plan,current_period_end,cancel_at_end,setup_paid_at&limit=1`, { method: 'GET', headers: sbHeaders() });
+    const res = await sb(`office_billing?chat_id=eq.${eq(chatId)}&select=chat_id,stripe_customer_id,stripe_subscription_id,status,plan,seats,current_period_end,cancel_at_end,setup_paid_at&limit=1`, { method: 'GET', headers: sbHeaders() });
     if (!res.ok) throw new Error(`office billing lookup failed (${res.status})`);
     const rows = await res.json(); return Array.isArray(rows) ? rows[0] || null : null;
   }
@@ -234,6 +240,7 @@ export function mountBilling(app, {
     return null;
   };
   const isOfficeSub = (sub) => sub?.metadata?.office === '1' || Boolean(officePlanOf(sub));
+  const seatItem = (sub) => (sub?.items?.data || []).find((it) => oprices.seat && it?.price?.id === oprices.seat) || null;
   async function officeSync(sub, hint = null) {
     const chatId = hint || sub?.metadata?.chat_id || (sub?.customer ? await officeByCustomer(sub.customer) : null);
     if (!chatId) { log('[stripe] office subscription with no known office, skipped'); return; }
@@ -247,13 +254,14 @@ export function mountBilling(app, {
       const live = LIVE_STATUSES.includes(status);
       await officeSave({
         chat_id: String(chatId), stripe_customer_id: sub.customer || null, stripe_subscription_id: sub.id, status, plan,
+        seats: plan === 'managed' ? Number(seatItem(sub)?.quantity || 0) : null,
         current_period_end: periodEndOf(sub), cancel_at_end: cancelFlag,
         ...(plan === 'local' && live && !prev?.setup_paid_at ? { setup_paid_at: new Date(now()).toISOString() } : {}),
       });
       log(`[stripe] office ${chatId} -> ${plan} (${status})`);
       const wasLive = Boolean(prev) && LIVE_STATUSES.includes(prev.status);
       let msg = null;
-      if (live && !wasLive) msg = `New office: ${OFFICE_LABEL[plan]}${plan === 'local' ? ' (setup paid, schedule the device install)' : ''}`;
+      if (live && !wasLive) msg = `New office: ${OFFICE_LABEL[plan]}${plan === 'local' ? ' (setup paid, order the device and schedule the install)' : plan === 'managed' ? `, ${Number(seatItem(sub)?.quantity || 0)} people` : ''}`;
       else if (DEAD_STATUSES.includes(status) && wasLive) msg = `Office plan ended: ${OFFICE_LABEL[prev.plan] || plan}`;
       else if (status === 'past_due' && prev?.status === 'active') msg = `Office payment problem, past due: ${OFFICE_LABEL[plan]}`;
       else if (live && wasLive && prev.plan && prev.plan !== plan) msg = `Office plan change: ${prev.plan} -> ${plan}`;
@@ -282,18 +290,28 @@ export function mountBilling(app, {
       return {
         available: true,
         plan: live ? row.plan : null, status: row?.status || null, label: live ? OFFICE_LABEL[row.plan] || row.plan : null,
+        seats: live && row.plan === 'managed' ? Number(row.seats || 0) : null,
         periodEnd: live ? row.current_period_end || null : null, cancelAtEnd: live ? Boolean(row.cancel_at_end) : false,
         hasBilling: Boolean(row?.stripe_customer_id),
-        offers: { cloud: true, local: localOn },
+        offers: { ...offerOn },
         prices: await officePrices(),
       };
     },
-    async checkout(chatId, { plan, email } = {}) {
+    // the plan alone, without asking Stripe for prices (used before every invite)
+    async planOf(chatId) {
+      if (!officeOn) return null;
+      const row = await officeGet(String(chatId));
+      return row && LIVE_STATUSES.includes(row.status) ? row.plan : null;
+    },
+    async checkout(chatId, { plan, email, seats = 1 } = {}) {
       if (!officeOn) return { error: 'off' };
-      if (!OFFICE_PLANS.includes(plan) || (plan === 'local' && !localOn)) return { error: 'unknown_plan' };
+      if (!OFFICE_PLANS.includes(plan) || !offerOn[plan]) return { error: 'unknown_plan' };
       const row = await officeGet(String(chatId));
       if (row?.stripe_subscription_id && LIVE_STATUSES.includes(row.status)) return { error: 'already' };
-      const items = plan === 'cloud' ? [{ price: oprices.cloud, quantity: 1 }] : [{ price: oprices.local, quantity: 1 }, { price: oprices.setup, quantity: 1 }];
+      const people = Math.max(1, Math.min(500, Math.floor(Number(seats) || 1)));
+      const items = plan === 'cloud' ? [{ price: oprices.cloud, quantity: 1 }]
+        : plan === 'managed' ? [{ price: oprices.managed, quantity: 1 }, { price: oprices.seat, quantity: people }]
+          : [{ price: oprices.local, quantity: 1 }, { price: oprices.setup, quantity: 1 }];
       const mail = String(email || '').trim();
       const session = await stripe('POST', 'checkout/sessions', {
         mode: 'subscription', client_reference_id: String(chatId), line_items: items, allow_promotion_codes: true,
@@ -304,6 +322,26 @@ export function mountBilling(app, {
       });
       if (!session?.url) throw new Error('no checkout url');
       return { url: session.url };
+    },
+    // Managed: make the per-person quantity match the people who have joined. Stripe prorates the change
+    // (charged for the rest of this month when someone joins, credited when someone is removed).
+    async setSeats(chatId, count) {
+      if (!officeOn || !managedOn) return { skipped: 'off' };
+      const n = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
+      return serial(`office:${chatId}`, async () => {
+        const row = await officeGet(String(chatId));
+        if (!row || row.plan !== 'managed' || !row.stripe_subscription_id || !LIVE_STATUSES.includes(row.status)) return { skipped: 'not_managed' };
+        const sub = await stripe('GET', `subscriptions/${encodeURIComponent(row.stripe_subscription_id)}`);
+        const item = seatItem(sub);
+        const before = Number(item?.quantity || 0);
+        if (before === n) return { seats: n, changed: false };
+        if (item) await stripe('POST', `subscription_items/${encodeURIComponent(item.id)}`, { quantity: n, proration_behavior: 'create_prorations' });
+        else await stripe('POST', 'subscription_items', { subscription: row.stripe_subscription_id, price: oprices.seat, quantity: n, proration_behavior: 'create_prorations' });
+        await officeSave({ chat_id: String(chatId), seats: n });
+        log(`[stripe] office ${chatId} people ${before} -> ${n}`);
+        void describe(`office ${chatId}`, row.stripe_customer_id).then((who) => alert(`Managed people ${n > before ? 'added' : 'removed'}: ${before} -> ${n}\n${who}`));
+        return { seats: n, changed: true };
+      });
     },
     async portal(chatId) {
       if (!officeOn) return { error: 'off' };
@@ -462,6 +500,6 @@ export function mountBilling(app, {
   });
 
   log(`Billing: ${enabled ? `on (${secretKey.startsWith('sk_live') ? 'LIVE' : 'test'} mode${webhookSecret ? '' : ', webhook secret missing'})` : 'OFF (no Stripe settings)'}.`);
-  log(`Office billing: ${officeOn ? `on (${secretKey.startsWith('sk_live') ? 'LIVE' : 'test'} mode, local model ${localOn ? 'on' : 'off'}${webhookSecret ? '' : ', webhook secret missing'})` : 'OFF (no STRIPE_PRICE_OFFICE_CLOUD)'}.`);
+  log(`Office billing: ${officeOn ? `on (${secretKey.startsWith('sk_live') ? 'LIVE' : 'test'} mode; Connect ${connectOn ? 'on' : 'off'}, Managed ${managedOn ? 'on' : 'off'}, Private ${localOn ? 'on' : 'off'}${webhookSecret ? '' : '; webhook secret missing'})` : 'OFF (no STRIPE_PRICE_OFFICE_* prices)'}.`);
   return { enabled, office };
 }
