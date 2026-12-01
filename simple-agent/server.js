@@ -2532,7 +2532,7 @@ try { MAMMOTH = (await import('mammoth')).default; } catch { console.warn('[know
 const knowledge = createKnowledge({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY, xlsx: XLSX, pdf: PDFJS, docx: MAMMOTH });
 // which AI each office's Agent uses: co|op's (default), their own Claude/OpenAI key, or their own local model (officeai.js)
 const officeAI = createOfficeAI({ vault, allowPrivate: process.env.OFFICE_AI_ALLOW_PRIVATE === '1' });
-mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
+const billing = mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
 const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, adminId: ADMIN_ID, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), describeChat: (chatId) => store.get(chatId)?.name || store.get(chatId)?.business || '', log: console.log });
 const toolConn = mountToolConn(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), log: console.log });
 console.log('Tool connections: ' + (toolConn.enabled ? 'on' : 'off (set TOOLCONN_KEY)'));
@@ -2720,6 +2720,33 @@ const webOps = {
     if (r.error) return { status: r.error === 'unavailable' ? 503 : 400, body: { error: r.error, message: r.message } };
     logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_ai', status: 'done', detail: r.ai.choice });
     return { body: { ok: true, ai: r.ai } };
+  },
+  // ---- Office: the office's plan (everyone sees which; only the owner can buy or manage it)
+  async officeBilling(member) {
+    try {
+      const st = await billing.office.status(member.chatId);
+      return { body: { ...st, canManage: member.role === 'owner' && Boolean(st.available) } };
+    } catch (err) { console.error('[billing] office status failed:', err?.message || 'Error'); return { status: 503, body: { error: 'unavailable', message: 'Couldn’t load your plan right now. Try again in a moment.' } }; }
+  },
+  async officeBillingCheckout(member, b) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can pick a plan.' } };
+    try {
+      const r = await billing.office.checkout(member.chatId, { plan: String(b?.plan || ''), email: member.email });
+      if (r.error === 'off') return { status: 404, body: { error: 'off', message: 'Plans aren’t set up yet. Email us and we’ll get you started.' } };
+      if (r.error === 'unknown_plan') return { status: 400, body: { error: 'unknown_plan', message: 'That plan isn’t available yet. Email us and we’ll set it up with you.' } };
+      if (r.error === 'already') return { status: 409, body: { error: 'already', message: 'Your office already has a plan. Use Manage billing to change it.' } };
+      logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_checkout', status: 'started', detail: String(b?.plan || '') });
+      return { body: { url: r.url } };
+    } catch (err) { console.error('[billing] office checkout failed:', err?.message || 'Error'); return { status: 502, body: { error: 'stripe', message: 'Couldn’t open checkout right now. Try again in a moment.' } }; }
+  },
+  async officeBillingPortal(member) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can manage billing.' } };
+    try {
+      const r = await billing.office.portal(member.chatId);
+      if (r.error === 'off') return { status: 404, body: { error: 'off', message: 'Plans aren’t set up yet.' } };
+      if (r.error === 'no_billing') return { status: 409, body: { error: 'no_billing', message: 'There’s no card on file yet. Pick a plan first.' } };
+      return { body: { url: r.url } };
+    } catch (err) { console.error('[billing] office portal failed:', err?.message || 'Error'); return { status: 502, body: { error: 'stripe', message: 'Couldn’t open billing right now. Try again in a moment.' } }; }
   },
   // ---- Office: each person's own Google (Account page)
   async officeGoogle(member) {

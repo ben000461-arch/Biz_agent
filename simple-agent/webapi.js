@@ -150,7 +150,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     }
   };
   const person = (req) => (/^[0-9a-f-]{36}$/i.test(String(req.query.person || '')) ? String(req.query.person) : '');
-  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/ai'], cors, (_req, res) => res.status(204).end());
+  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal'], cors, (_req, res) => res.status(204).end());
   router.get('/office/me', cors, limitIp, whoOffice, run(async (req) => {
     const b = await office.business(req.member.chatId);
     // only an owner whose business also signed up for Agent gets the link over to the Agent dashboard
@@ -236,6 +236,9 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
 
   // ---- Google: each person connects their own (officegoogle.js). The owner can turn it off in Rules.
   const noGoogle = { status: 404, body: { error: 'off', message: 'Google isn’t set up yet.' } };
+  router.get('/office/billing', cors, limitIp, whoOffice, run((req) => (ops.officeBilling ? ops.officeBilling(req.member) : { body: { available: false } })));
+  router.post('/office/billing/checkout', cors, limitIp, json, whoOffice, run((req) => (ops.officeBillingCheckout ? ops.officeBillingCheckout(req.member, req.body) : { status: 404, body: { error: 'off' } })));
+  router.post('/office/billing/portal', cors, limitIp, json, whoOffice, run((req) => (ops.officeBillingPortal ? ops.officeBillingPortal(req.member) : { status: 404, body: { error: 'off' } })));
   router.get('/office/google', cors, limitIp, whoOffice, run((req) => (ops.officeGoogle ? ops.officeGoogle(req.member) : { body: { available: false } })));
   router.post('/office/google/connect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGoogleConnect ? ops.officeGoogleConnect(req.member) : noGoogle)));
   router.post('/office/google/disconnect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGoogleDisconnect ? ops.officeGoogleDisconnect(req.member) : noGoogle)));

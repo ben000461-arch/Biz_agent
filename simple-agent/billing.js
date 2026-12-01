@@ -4,6 +4,13 @@
 //   POST /web/billing/portal     {}                                          -> { url }  (Stripe's billing portal)
 //   POST /stripe-webhook         (called by Stripe, signature checked)       -> plans and top-up credits
 //
+// Office AI plans (one per office, owner buys them from the Office dashboard; routes live in webapi.js):
+//   cloud: co|op private cloud, monthly (STRIPE_PRICE_OFFICE_CLOUD)
+//   local: a local model on a device in the office: one-time setup (STRIPE_PRICE_OFFICE_LOCAL_SETUP)
+//          plus a lower monthly fee (STRIPE_PRICE_OFFICE_LOCAL). Both go on the same Checkout page.
+//   Saved in office_billing (supabase/office_billing.sql), never in billing_accounts, so an office and an
+//   old Agent plan on the same chat id never overwrite each other.
+//
 // Rules this file keeps:
 //   * Card details never touch this server or the website. People type them on Stripe's own pages.
 //   * Only the webhook turns a plan on, and only after Stripe's signature checks out. The browser is never trusted.
@@ -19,6 +26,12 @@ const LIVE_STATUSES = ['active', 'trialing', 'past_due'];
 const DEAD_STATUSES = ['canceled', 'unpaid', 'incomplete_expired'];
 const SIG_TOLERANCE_S = 300;
 const PLAN_LABEL = { starter: 'Starter ($19/mo)', pro: 'Pro ($49/mo)', business: 'Business ($99/mo)' };
+const OFFICE_PLANS = ['cloud', 'local'];
+const OFFICE_LABEL = { cloud: 'Office AI: private cloud', local: 'Office AI: local model' };
+export function cleanOfficeUrl(v) {
+  try { const u = new URL(String(v || 'https://www.co-optech.com/office/')); if (/^https?:$/.test(u.protocol)) return u.href.split(/[?#]/)[0]; } catch { /* fall through */ }
+  return 'https://www.co-optech.com/office/';
+}
 
 // Sends a plain-text message to one Telegram chat (the owner). Use it as the `notify` option if the bot has no sender of its own.
 export function telegramNotifier({ token, chatId, fetchImpl = globalThis.fetch } = {}) {
@@ -84,12 +97,18 @@ export function mountBilling(app, {
   const secretKey = String(env.STRIPE_SECRET_KEY || '').trim();
   const webhookSecret = String(env.STRIPE_WEBHOOK_SECRET || '').trim();
   const prices = { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS, topup: env.STRIPE_PRICE_TOPUP };
+  const oprices = { cloud: env.STRIPE_PRICE_OFFICE_CLOUD, local: env.STRIPE_PRICE_OFFICE_LOCAL, setup: env.STRIPE_PRICE_OFFICE_LOCAL_SETUP };
+  for (const k of Object.keys(oprices)) oprices[k] = String(oprices[k] || '').trim();
+  const officePlanByPrice = Object.fromEntries(OFFICE_PLANS.filter((k) => oprices[k]).map((k) => [oprices[k], k]));
+  const officeUrl = cleanOfficeUrl(env.OFFICE_APP_URL);
   for (const k of Object.keys(prices)) prices[k] = String(prices[k] || '').trim();
   const planByPrice = Object.fromEntries(PLAN_KEYS.filter((k) => prices[k]).map((k) => [prices[k], k]));
   const site = String(env.PUBLIC_SITE_URL || env.SITE_URL || 'https://www.co-optech.com').trim().replace(/\/+$/, '');
   const sbBase = String(supabaseUrl || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
   const sbKey = String(supabaseKey || '').trim();
   const enabled = Boolean(secretKey && sbBase && sbKey && auth && entitlements && prices.starter);
+  const officeOn = Boolean(secretKey && sbBase && sbKey && oprices.cloud);
+  const localOn = Boolean(officeOn && oprices.local && oprices.setup);
 
   // -- small clients
   const timed = async (url, opts, ms = 10000) => {
@@ -161,6 +180,8 @@ export function mountBilling(app, {
 
   // -- turning Stripe facts into plans and credits
   async function syncSubscription(sub, { chatId: hint = null, anchor = false } = {}) {
+    if (isOfficeSub(sub)) return officeSync(sub, hint);
+    if (!enabled) return;
     const chatId = hint || sub?.metadata?.chat_id || (sub?.customer ? await chatByCustomer(sub.customer) : null);
     if (!chatId) { log('[stripe] subscription with no known customer, skipped'); return; }
     const priceId = sub?.items?.data?.[0]?.price?.id;
@@ -193,6 +214,107 @@ export function mountBilling(app, {
       if (msg) void describe(String(chatId), sub.customer).then((who) => alert(`${msg}\n${who}`));
     });
   }
+  // -- Office plans: office_billing (chat_id -> Stripe customer/subscription for that office)
+  async function officeGet(chatId) {
+    const res = await sb(`office_billing?chat_id=eq.${eq(chatId)}&select=chat_id,stripe_customer_id,stripe_subscription_id,status,plan,current_period_end,cancel_at_end,setup_paid_at&limit=1`, { method: 'GET', headers: sbHeaders() });
+    if (!res.ok) throw new Error(`office billing lookup failed (${res.status})`);
+    const rows = await res.json(); return Array.isArray(rows) ? rows[0] || null : null;
+  }
+  async function officeByCustomer(customerId) {
+    const res = await sb(`office_billing?stripe_customer_id=eq.${eq(customerId)}&select=chat_id&limit=1`, { method: 'GET', headers: sbHeaders() });
+    if (!res.ok) throw new Error(`office customer lookup failed (${res.status})`);
+    const rows = await res.json(); return Array.isArray(rows) && rows[0] ? String(rows[0].chat_id) : null;
+  }
+  async function officeSave(row) {
+    const res = await sb('office_billing?on_conflict=chat_id', { method: 'POST', headers: sbHeaders('resolution=merge-duplicates,return=minimal'), body: JSON.stringify({ ...row, updated_at: new Date(now()).toISOString() }) });
+    if (!res.ok) throw new Error(`office billing save failed (${res.status})`);
+  }
+  const officePlanOf = (sub) => {
+    for (const it of sub?.items?.data || []) { const p = officePlanByPrice[it?.price?.id]; if (p) return p; }
+    return null;
+  };
+  const isOfficeSub = (sub) => sub?.metadata?.office === '1' || Boolean(officePlanOf(sub));
+  async function officeSync(sub, hint = null) {
+    const chatId = hint || sub?.metadata?.chat_id || (sub?.customer ? await officeByCustomer(sub.customer) : null);
+    if (!chatId) { log('[stripe] office subscription with no known office, skipped'); return; }
+    const plan = officePlanOf(sub);
+    if (!plan) { log('[stripe] office subscription on an unknown price, skipped'); return; }
+    const status = String(sub.status || '');
+    if (status === 'incomplete') return; // not paid yet
+    return serial(`office:${chatId}`, async () => {
+      const prev = await officeGet(String(chatId));
+      const cancelFlag = !DEAD_STATUSES.includes(status) && Boolean(sub.cancel_at_period_end || sub.cancel_at);
+      const live = LIVE_STATUSES.includes(status);
+      await officeSave({
+        chat_id: String(chatId), stripe_customer_id: sub.customer || null, stripe_subscription_id: sub.id, status, plan,
+        current_period_end: periodEndOf(sub), cancel_at_end: cancelFlag,
+        ...(plan === 'local' && live && !prev?.setup_paid_at ? { setup_paid_at: new Date(now()).toISOString() } : {}),
+      });
+      log(`[stripe] office ${chatId} -> ${plan} (${status})`);
+      const wasLive = Boolean(prev) && LIVE_STATUSES.includes(prev.status);
+      let msg = null;
+      if (live && !wasLive) msg = `New office: ${OFFICE_LABEL[plan]}${plan === 'local' ? ' (setup paid, schedule the device install)' : ''}`;
+      else if (DEAD_STATUSES.includes(status) && wasLive) msg = `Office plan ended: ${OFFICE_LABEL[prev.plan] || plan}`;
+      else if (status === 'past_due' && prev?.status === 'active') msg = `Office payment problem, past due: ${OFFICE_LABEL[plan]}`;
+      else if (live && wasLive && prev.plan && prev.plan !== plan) msg = `Office plan change: ${prev.plan} -> ${plan}`;
+      else if (live && cancelFlag && !prev?.cancel_at_end) msg = `Office cancel scheduled: ${OFFICE_LABEL[plan]}`;
+      if (msg) void describe(`office ${chatId}`, sub.customer).then((who) => alert(`${msg}\n${who}`));
+    });
+  }
+  // what the Office dashboard shows; amounts come from Stripe itself (cached), so the page never shows a stale price
+  let priceCache = { at: 0, map: {} };
+  async function officePrices() {
+    if (now() - priceCache.at < 3600000) return priceCache.map;
+    const map = {};
+    for (const [k, id] of Object.entries(oprices)) {
+      if (!id) continue;
+      try { const p = await stripe('GET', `prices/${encodeURIComponent(id)}`); if (Number.isFinite(Number(p?.unit_amount))) map[k] = { cents: Number(p.unit_amount), currency: String(p.currency || 'usd') }; } catch { /* shown without an amount */ }
+    }
+    priceCache = { at: now(), map };
+    return map;
+  }
+  const office = {
+    enabled: officeOn,
+    async status(chatId) {
+      if (!officeOn) return { available: false };
+      const row = await officeGet(String(chatId));
+      const live = Boolean(row && LIVE_STATUSES.includes(row.status));
+      return {
+        available: true,
+        plan: live ? row.plan : null, status: row?.status || null, label: live ? OFFICE_LABEL[row.plan] || row.plan : null,
+        periodEnd: live ? row.current_period_end || null : null, cancelAtEnd: live ? Boolean(row.cancel_at_end) : false,
+        hasBilling: Boolean(row?.stripe_customer_id),
+        offers: { cloud: true, local: localOn },
+        prices: await officePrices(),
+      };
+    },
+    async checkout(chatId, { plan, email } = {}) {
+      if (!officeOn) return { error: 'off' };
+      if (!OFFICE_PLANS.includes(plan) || (plan === 'local' && !localOn)) return { error: 'unknown_plan' };
+      const row = await officeGet(String(chatId));
+      if (row?.stripe_subscription_id && LIVE_STATUSES.includes(row.status)) return { error: 'already' };
+      const items = plan === 'cloud' ? [{ price: oprices.cloud, quantity: 1 }] : [{ price: oprices.local, quantity: 1 }, { price: oprices.setup, quantity: 1 }];
+      const mail = String(email || '').trim();
+      const session = await stripe('POST', 'checkout/sessions', {
+        mode: 'subscription', client_reference_id: String(chatId), line_items: items, allow_promotion_codes: true,
+        success_url: `${officeUrl}?billing=success#account`, cancel_url: `${officeUrl}?billing=cancelled#account`,
+        metadata: { chat_id: String(chatId), kind: `office_${plan}` },
+        subscription_data: { metadata: { chat_id: String(chatId), office: '1', plan } },
+        ...(row?.stripe_customer_id ? { customer: row.stripe_customer_id } : (/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(mail) ? { customer_email: mail } : {})),
+      });
+      if (!session?.url) throw new Error('no checkout url');
+      return { url: session.url };
+    },
+    async portal(chatId) {
+      if (!officeOn) return { error: 'off' };
+      const row = await officeGet(String(chatId));
+      if (!row?.stripe_customer_id) return { error: 'no_billing' };
+      const s = await stripe('POST', 'billing_portal/sessions', { customer: row.stripe_customer_id, return_url: `${officeUrl}#account` });
+      if (!s?.url) throw new Error('no portal url');
+      return { url: s.url };
+    },
+  };
+
   async function addTopup(chatId, sessionId, email) {
     const ref = `stripe:${sessionId}`;
     const seen = await sb(`credit_ledger?ref=eq.${eq(ref)}&select=ref&limit=1`, { method: 'GET', headers: sbHeaders() });
@@ -214,7 +336,7 @@ export function mountBilling(app, {
         if (o.mode === 'subscription' && o.subscription) {
           const sub = await stripe('GET', `subscriptions/${encodeURIComponent(o.subscription)}`);
           await syncSubscription(sub, { chatId: String(chatId), anchor: true });
-        } else if (o.mode === 'payment' && o.metadata?.kind === 'topup' && o.payment_status === 'paid') {
+        } else if (enabled && o.mode === 'payment' && o.metadata?.kind === 'topup' && o.payment_status === 'paid') {
           await addTopup(String(chatId), o.id, o.customer_details?.email || o.customer_email);
         }
         return;
@@ -230,7 +352,10 @@ export function mountBilling(app, {
       }
       case 'invoice.payment_failed': {
         log('[stripe] a payment failed (Stripe will retry)');
-        let chatId = null; try { chatId = o.customer ? await chatByCustomer(o.customer) : null; } catch { /* alert still goes out */ }
+        let chatId = null;
+        try {
+          if (o.customer) { chatId = await chatByCustomer(o.customer); if (!chatId) { const oc = await officeByCustomer(o.customer); chatId = oc ? `office ${oc}` : null; } }
+        } catch { /* alert still goes out */ }
         const amt = Number.isFinite(Number(o.amount_due)) ? `$${(Number(o.amount_due) / 100).toFixed(2)}` : 'a payment';
         const tries = o.attempt_count ? `, attempt ${o.attempt_count}` : '';
         void alert(`Payment failed: ${amt}${tries}. Stripe will retry.\n${o.customer_email ? `${o.customer_email}\n` : ''}chat ${chatId || 'unknown'}`);
@@ -320,7 +445,7 @@ export function mountBilling(app, {
 
   // Stripe calls this. It needs the raw body (the signature covers the exact bytes), so mount this BEFORE any global express.json().
   app.post('/stripe-webhook', express.raw({ type: () => true, limit: '1mb' }), async (req, res) => {
-    if (!enabled || !webhookSecret) return off(res);
+    if (!(enabled || officeOn) || !webhookSecret) return off(res);
     if (!verifySignature(req.body, req.get('stripe-signature'), webhookSecret, now())) return res.status(400).json({ error: 'bad signature' });
     let evt;
     try { evt = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).json({ error: 'bad body' }); }
@@ -337,5 +462,6 @@ export function mountBilling(app, {
   });
 
   log(`Billing: ${enabled ? `on (${secretKey.startsWith('sk_live') ? 'LIVE' : 'test'} mode${webhookSecret ? '' : ', webhook secret missing'})` : 'OFF (no Stripe settings)'}.`);
-  return { enabled };
+  log(`Office billing: ${officeOn ? `on (${secretKey.startsWith('sk_live') ? 'LIVE' : 'test'} mode, local model ${localOn ? 'on' : 'off'}${webhookSecret ? '' : ', webhook secret missing'})` : 'OFF (no STRIPE_PRICE_OFFICE_CLOUD)'}.`);
+  return { enabled, office };
 }
