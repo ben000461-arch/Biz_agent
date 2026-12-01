@@ -33,12 +33,12 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
   // ---- who is this person, in which business? (active members only; cached briefly)
   const people = new Map();
   async function member(userId) {
-    if (!enabled) return { error: 'unavailable' };
+    if (!enabled) return { error: 'unavailable', why: 'office is off (SUPABASE_URL / SUPABASE_SERVICE_KEY missing)' };
     if (!UUID_RE.test(String(userId))) return { error: 'not_member' };
     const hit = people.get(userId);
     if (hit && hit.until > now()) return hit.value;
     const r = await rest(`office_members?user_id=eq.${userId}&status=eq.active&select=chat_id,email,name,role&limit=1`);
-    if (!r.ok) return { error: 'unavailable' };
+    if (!r.ok) return { error: 'unavailable', why: r.status ? `Supabase office_members answered ${r.status}` : 'couldn’t reach Supabase' };
     const m = r.rows[0];
     const value = m && CHAT_RE.test(String(m.chat_id)) ? { chatId: String(m.chat_id), email: String(m.email || ''), name: m.name ? String(m.name) : '', role: m.role === 'owner' ? 'owner' : 'employee' } : { error: 'not_member' };
     people.set(userId, { value, until: now() + cacheMs });
