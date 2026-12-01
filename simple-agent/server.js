@@ -60,6 +60,7 @@ import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
 import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep } from './officegoogle.js';
+import { createOfficeAI } from './officeai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2529,6 +2530,8 @@ let PDFJS = null, MAMMOTH = null;
 try { PDFJS = await import('pdfjs-dist/legacy/build/pdf.mjs'); } catch { console.warn('[knowledge] PDF reader not installed (npm i pdfjs-dist): PDFs are off'); }
 try { MAMMOTH = (await import('mammoth')).default; } catch { console.warn('[knowledge] Word reader not installed (npm i mammoth): Word files are off'); }
 const knowledge = createKnowledge({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY, xlsx: XLSX, pdf: PDFJS, docx: MAMMOTH });
+// which AI each office's Agent uses: co|op's (default), their own Claude/OpenAI key, or their own local model (officeai.js)
+const officeAI = createOfficeAI({ vault, allowPrivate: process.env.OFFICE_AI_ALLOW_PRIVATE === '1' });
 mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
 const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, adminId: ADMIN_ID, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), describeChat: (chatId) => store.get(chatId)?.name || store.get(chatId)?.business || '', log: console.log });
 const toolConn = mountToolConn(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), log: console.log });
@@ -2608,8 +2611,20 @@ const webOps = {
     // fails) plan from the list alone, exactly as before. The picture is used for this one call and never kept.
     const shot = cleanShot(b.screenshot);
     let data, saw = false;
+    // an office that chose its own AI (its key, or its local model) plans with that and nothing else: if it fails,
+    // Agent says so and stops. It never quietly sends the page to co|op's cloud instead.
+    const own = rules && officeAI.enabled ? officeAI.forOffice(tenant.chatId) : null;
+    if (own) {
+      const { system, user } = planPrompt(c.snapshot, request, history, round, extra);
+      try {
+        data = extractJson(await own.ask({ system, user, json: true, maxTokens: 3000 }));
+      } catch (e) {
+        const msg = e?.userFacing ? e.message : `${own.label} sent back an answer Agent couldn’t read.`;
+        return { status: e?.code === 'busy' ? 429 : 502, body: { error: 'office_ai', message: `${msg} Nothing was changed. (Your office uses its own AI; the owner can check it on the Rules page.)` } };
+      }
+    }
     const seeTiers = [...(llm.available('agent') && process.env.AGENT_MODEL_SEES === '1' ? ['agent'] : []), ...(llm.available('vision') ? ['vision'] : [])];
-    if (shot && seeTiers.length && process.env.AGENT_SCREENSHOTS !== 'off') {
+    if (!own && shot && seeTiers.length && process.env.AGENT_SCREENSHOTS !== 'off') {
       const p = planPrompt(c.snapshot, request, history, round, { screenshot: true, ...extra });
       try {
         const r = await als.run(ctx, () => llm.call({ tiers: seeTiers, role: 'writer', system: p.system, user: p.user, image: shot, json: true, maxTokens: 3000, timeoutMs: 45_000 }));
@@ -2694,6 +2709,17 @@ const webOps = {
       if (err instanceof NeedsReconnect || err instanceof NeedsMoreAccess) return { status: 409, body: { error: 'reconnect', message: 'Your Google connection needs to be set up again. Reconnect it on your Account page. Nothing was saved.' } };
       return { status: 502, body: { error: 'google', message: 'Google didn’t answer just now. Nothing was saved. Try again in a minute.' } };
     }
+  },
+  // ---- Office: which AI the office's Agent uses (owner sets it; everyone in the office can see which)
+  async officeAI(member) {
+    return { body: { available: officeAI.enabled, ai: officeAI.describe(member.chatId), canEdit: member.role === 'owner' && officeAI.enabled } };
+  },
+  async officeAISet(member, b) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can change which AI Agent uses.' } };
+    const r = await officeAI.set(member.chatId, b && typeof b === 'object' ? b : {});
+    if (r.error) return { status: r.error === 'unavailable' ? 503 : 400, body: { error: r.error, message: r.message } };
+    logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_ai', status: 'done', detail: r.ai.choice });
+    return { body: { ok: true, ai: r.ai } };
   },
   // ---- Office: each person's own Google (Account page)
   async officeGoogle(member) {
