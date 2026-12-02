@@ -49,10 +49,123 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
 
   async function business(chatId) {
     if (!enabled || !CHAT_RE.test(String(chatId))) return null;
-    const r = await rest(`office_businesses?chat_id=eq.${chatId}&select=name,accent&limit=1`);
+    let r = await rest(`office_businesses?chat_id=eq.${chatId}&select=name,accent,logo_v&limit=1`);
+    if (!r.ok && r.status === 400) r = await rest(`office_businesses?chat_id=eq.${chatId}&select=name,accent&limit=1`); // before office_company.sql
     if (!r.ok || !r.rows[0]) return null;
     const accent = /^#[0-9a-f]{6}$/i.test(r.rows[0].accent || '') ? r.rows[0].accent : null;
-    return { name: tidy(r.rows[0].name, 80), accent };
+    return { name: tidy(r.rows[0].name, 80), accent, logoV: Number(r.rows[0].logo_v) || null };
+  }
+
+  // ---- the company's own details (Settings > Company): name, contact details, hours, what they do and how
+  // they like to sound. Agent reads them in Chat and when working on pages. The owner edits; everyone can read.
+  const PROFILE = { phone: 40, email: 120, website: 200, address: 240, hours: 400, about: 1500 };
+  const TONES = ['friendly', 'professional', 'formal', 'casual'];
+  function cleanProfile(p) {
+    const out = {};
+    for (const [k, max] of Object.entries(PROFILE)) {
+      const v = String(p?.[k] ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+      if (v.length > max) return { error: 'too_long', message: `${k[0].toUpperCase()}${k.slice(1)} is too long (${max} characters at most).` };
+      if (v) out[k] = v;
+    }
+    if (out.website && !/^(https?:\/\/)?[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(out.website)) return { error: 'website', message: 'That website doesn’t look right. Try something like example.com.' };
+    if (out.email && !/^[^\s@]{1,64}@[^\s@]{1,100}\.[^\s@]{2,}$/.test(out.email)) return { error: 'email', message: 'That email doesn’t look right.' };
+    const tone = String(p?.tone || '');
+    if (tone && !TONES.includes(tone)) return { error: 'tone', message: 'Pick one of the listed tones.' };
+    if (tone) out.tone = tone;
+    return { profile: out };
+  }
+  async function company(m) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}&select=name,accent,profile,logo_v,delete_requested_at&limit=1`);
+    if (!r.ok || !r.rows[0]) return { error: 'unavailable' };
+    const x = r.rows[0];
+    return { name: tidy(x.name, 80), accent: /^#[0-9a-f]{6}$/i.test(x.accent || '') ? x.accent : null, profile: x.profile && typeof x.profile === 'object' ? x.profile : {}, logoV: Number(x.logo_v) || null, deleteRequestedAt: x.delete_requested_at || null, canEdit: m.role === 'owner' };
+  }
+  const profileCache = new Map();
+  async function setCompany(m, input) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    if (m.role !== 'owner') return { error: 'owner_only' };
+    const name = tidy(String(input?.name ?? ''), 200);
+    if (name.length < 2 || name.length > 80) return { error: 'name', message: 'Use a company name between 2 and 80 characters.' };
+    const c = cleanProfile(input?.profile || {});
+    if (c.error) return c;
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}`, { method: 'PATCH', body: { name, profile: c.profile }, prefer: 'return=minimal' });
+    if (!r.ok) return { error: 'unavailable' };
+    profileCache.delete(String(m.chatId));
+    return { ok: true, name, profile: c.profile };
+  }
+  // Appearance: the standard look (null) or one of these accent colors, for everyone in the office
+  const ACCENTS = ['#3b82f6', '#6366f1', '#8b5cf6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#06b6d4', '#64748b'];
+  async function setAccent(m, accent) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    if (m.role !== 'owner') return { error: 'owner_only' };
+    const a = accent == null || accent === '' ? null : String(accent).toLowerCase();
+    if (a !== null && !ACCENTS.includes(a)) return { error: 'accent', message: 'Pick one of the listed colors.' };
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}`, { method: 'PATCH', body: { accent: a }, prefer: 'return=minimal' });
+    return r.ok ? { ok: true, accent: a } : { error: 'unavailable' };
+  }
+  // Logo: PNG, JPEG or WebP up to 1 MB, checked by its first bytes (not just its name). Kept in the office's own
+  // row and only ever sent to people signed in to that office. No SVG: it can carry scripts.
+  const LOGO_MAX = 1024 * 1024;
+  function sniff(buf) {
+    if (buf.length > 8 && buf[0] === 0x89 && buf.toString('latin1', 1, 4) === 'PNG') return 'image/png';
+    if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+    return null;
+  }
+  async function setLogo(m, dataUrl) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    if (m.role !== 'owner') return { error: 'owner_only' };
+    const mm = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+    if (!mm) return { error: 'type', message: 'Use a PNG, JPG or WebP picture.' };
+    const buf = Buffer.from(mm[2], 'base64');
+    if (!buf.length) return { error: 'type', message: 'That picture is empty.' };
+    if (buf.length > LOGO_MAX) return { error: 'too_big', message: 'That picture is over 1 MB. Try a smaller one.' };
+    const mime = sniff(buf);
+    if (!mime) return { error: 'type', message: 'That file isn’t a PNG, JPG or WebP picture.' };
+    const v = now();
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}`, { method: 'PATCH', body: { logo: buf.toString('base64'), logo_mime: mime, logo_v: v }, prefer: 'return=minimal' });
+    return r.ok ? { ok: true, logoV: v } : { error: 'unavailable' };
+  }
+  async function removeLogo(m) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    if (m.role !== 'owner') return { error: 'owner_only' };
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}`, { method: 'PATCH', body: { logo: null, logo_mime: null, logo_v: null }, prefer: 'return=minimal' });
+    return r.ok ? { ok: true } : { error: 'unavailable' };
+  }
+  async function logo(m) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}&select=logo,logo_mime,logo_v&limit=1`);
+    if (!r.ok) return { error: 'unavailable' };
+    const x = r.rows[0];
+    if (!x?.logo || !['image/png', 'image/jpeg', 'image/webp'].includes(x.logo_mime)) return { none: true };
+    return { dataUrl: `data:${x.logo_mime};base64,${x.logo}`, logoV: Number(x.logo_v) || null };
+  }
+  // Delete: the owner asks, co|op finishes it by hand within 7 days (so one misclick can't wipe a business)
+  async function requestDelete(m, typedName) {
+    if (!enabled || !m?.chatId) return { error: 'unavailable' };
+    if (m.role !== 'owner') return { error: 'owner_only' };
+    const b = await business(m.chatId);
+    if (!b) return { error: 'unavailable' };
+    if (String(typedName || '').trim().toLowerCase() !== b.name.trim().toLowerCase()) return { error: 'confirm', message: 'Type your company name exactly as shown to confirm.' };
+    const at = new Date(now()).toISOString();
+    const r = await rest(`office_businesses?chat_id=eq.${m.chatId}`, { method: 'PATCH', body: { delete_requested_at: at }, prefer: 'return=minimal' });
+    return r.ok ? { ok: true, at, name: b.name } : { error: 'unavailable' };
+  }
+  // the short "about this company" text Agent reads (cached for a minute; '' when nothing is filled in)
+  async function profileText(chatId) {
+    if (!enabled || !CHAT_RE.test(String(chatId))) return '';
+    const hit = profileCache.get(String(chatId));
+    if (hit && now() - hit.at < 60_000) return hit.text;
+    const r = await rest(`office_businesses?chat_id=eq.${chatId}&select=name,profile&limit=1`);
+    if (!r.ok || !r.rows[0]) return '';
+    const p = r.rows[0].profile && typeof r.rows[0].profile === 'object' ? r.rows[0].profile : {};
+    const L = { phone: 'Phone', email: 'Email', website: 'Website', address: 'Address', hours: 'Hours', about: 'What the company does' };
+    const lines = Object.keys(L).filter((k) => typeof p[k] === 'string' && p[k].trim()).map((k) => `- ${L[k]}: ${p[k].trim().slice(0, PROFILE[k])}`);
+    if (TONES.includes(p.tone)) lines.push(`- How they like to sound: ${p.tone}`);
+    const text = lines.length ? `Company: ${tidy(r.rows[0].name, 80)}\n${lines.join('\n')}` : '';
+    profileCache.set(String(chatId), { at: now(), text });
+    return text;
   }
 
   // ---- record a task (best effort: never throws into the caller)
@@ -373,5 +486,5 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     return { ok: true, name: nm };
   }
 
-  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
+  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, company, setCompany, setAccent, setLogo, removeLogo, logo, requestDelete, profileText, ACCENTS, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
 }

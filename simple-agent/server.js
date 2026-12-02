@@ -2599,7 +2599,7 @@ const webOps = {
     const round = Math.max(1, Math.min(MAX_ROUNDS, Number.parseInt(b.round, 10) || 1));
     const history = cleanHistory(b.history);
     // what this business has told Agent (owner-approved only), when it fits what's being asked
-    const facts = await knowledge.forPlan(tenant.chatId, [request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' '));
+    const facts = [office.enabled ? await office.profileText(tenant.chatId).catch(() => '') : '', await knowledge.forPlan(tenant.chatId, [request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' '))].filter(Boolean).join('\n');
     // this person's own Google (officegoogle.js), if they connected it and the office allows it. Their calendar is
     // read only when the request is about their schedule, and only the next 7 days.
     let gctx = null, gtext = '';
@@ -2720,6 +2720,19 @@ const webOps = {
   async officeAI(member) {
     return { body: { available: officeAI.enabled, ai: officeAI.describe(member.chatId), canEdit: member.role === 'owner' && officeAI.enabled } };
   },
+  // ---- Office: the owner asks for the company to be deleted. Billing stops renewing now; co|op finishes the
+  // deletion by hand within 7 days, so a misclick can be undone by email.
+  async officeDeleteRequest(member, b) {
+    const r = await office.requestDelete(member, b?.confirm);
+    if (r.error === 'owner_only') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can do this.' } };
+    if (r.error === 'confirm') return { status: 400, body: { error: 'confirm', message: r.message } };
+    if (r.error) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t send the request right now. Try again in a moment.' } };
+    let billingNote = 'No plan to cancel.';
+    try { const c = await billing.office.cancelAtEnd(member.chatId); if (c.ok) billingNote = 'Plan set to stop renewing.'; } catch { billingNote = 'Couldn’t stop the plan automatically; cancel it in Stripe.'; }
+    if (ADMIN_ID) sendTelegramMessage(ADMIN_ID, `🗑 Delete request: ${r.name} (office ${member.chatId}) by ${member.email}. ${billingNote} Finish within 7 days.`).catch(() => {});
+    logEvent({ chatId: member.chatId }, { kind: 'action', action: 'office_delete_request', status: 'requested', detail: billingNote });
+    return { body: { ok: true, at: r.at } };
+  },
   // ---- Office: "Ask Agent" chat. Answers from the office's approved Knowledge (and, for the owner, this week's
   // numbers) using the office's own AI choice. Answers only: nothing on any site or account changes from here.
   // Chats are never stored: the page keeps them until it's closed, and the log records only that a question was asked.
@@ -2733,13 +2746,14 @@ const webOps = {
     const tenant = store.get(member.chatId);
     if (!tenant) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t reach your office right now. Try again in a moment.' } };
     const asked = turns.list.filter((t) => t.role === 'you').map((t) => t.text).join(' ');
-    const [biz, facts, week] = await Promise.all([
+    const [biz, facts, week, about] = await Promise.all([
       office.business(member.chatId).catch(() => null),
       knowledge.forPlan(member.chatId, asked),
       office.summary(member).catch(() => null),
+      office.profileText(member.chatId).catch(() => ''),
     ]);
     const sources = [...String(facts || '').matchAll(/^- ([^:\n]{1,120}):/gm)].map((m) => m[1].trim()).slice(0, 6);
-    const { system, user } = askPrompt({ business: biz?.name || 'your office', owner: member.role === 'owner', name: member.name || '', facts, week: week && !week.error ? week : null, turns: turns.list });
+    const { system, user } = askPrompt({ business: biz?.name || 'your office', about, owner: member.role === 'owner', name: member.name || '', facts, week: week && !week.error ? week : null, turns: turns.list });
     const own = officeAI.enabled ? officeAI.forOffice(member.chatId) : null;
     let reply = '';
     try {
@@ -2768,6 +2782,7 @@ const webOps = {
   },
   // ---- Office: the office's plan (everyone sees which; only the owner can buy or manage it)
   async officeBilling(member) {
+    if (member.role !== 'owner') return { body: { available: false } }; // what the office pays is the owner's business
     try {
       const st = await billing.office.status(member.chatId);
       const people = st.available ? await office.activeCount(member.chatId) : null;
@@ -3016,7 +3031,7 @@ app.get('/oauth/google/callback', async (req, res) => {
   if (!google) return res.status(404).send(page('Not available', 'Connections are not set up on this server.'));
   const { code, state, error } = req.query;
   // someone in an office connecting their own Google: send them back to the Office dashboard, never to a chat
-  const toOffice = (result) => res.redirect(302, `${OFFICE_APP_URL}?google=${result}#account`);
+  const toOffice = (result) => res.redirect(302, `${OFFICE_APP_URL}?google=${result}#account/connections`);
   if (error || typeof code !== 'string' || typeof state !== 'string') {
     if (typeof state === 'string' && google.peekBack(state) === 'office') { google.dropState(state); return toOffice('cancelled'); }
     return res.status(400).send(page('Not connected', 'The sign-in was cancelled. To try again, type connect in your agent chat.'));

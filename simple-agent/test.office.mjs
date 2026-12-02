@@ -141,7 +141,7 @@ check('team: employees don\'t get the team list', (await office.team(emp)).peopl
   t2 = await office.team(owner);
   check('reinstalled and checking in again = "active" again', t2.people.find((p) => p.email === 'emp@demo.test').extension.state === 'active');
 }
-check('business name and color', JSON.stringify(await office.business('100')) === JSON.stringify({ name: 'Demo Office', accent: '#3b5bdb' }));
+check('business name and color', JSON.stringify(await office.business('100')) === JSON.stringify({ name: 'Demo Office', accent: '#3b5bdb', logoV: null }));
 
 // ---- Team: invite, join, remove
 const inv = await office.invite(owner, { email: '  New.Hire@Demo.TEST ', name: 'Nia Park' }, { redirectTo: 'https://www.co-optech.com/office/', office: 'Demo Office' });

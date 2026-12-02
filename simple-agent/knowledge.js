@@ -165,7 +165,11 @@ export async function readFile(name, buf, { xlsx = null, pdf = null, docx = null
 }
 
 // Pick the approved items that fit what was asked, for the AI. -> string ('' when nothing fits)
-const STOP = new Set('the and for with that this from your you are was were what when where which who will would can could should have has had not but all any our out get got put make made into then than them they their there here about please just like also some more most very much need want help does did done able'.split(' '));
+const STOP = new Set(('the and for with that this from your you are was were what when where which who will would can could should have has had not but all any our out get got put make made into then than them they their there here about please just like also some more most very much need want help does did done able '
+  // everyday chat words that show up in almost every document and made unrelated files look relevant
+  + 'how why yes okay thanks thank hey hello good great well tell know let lot new old last next first time day days week weeks today month year team office company business work working thing things anything something everything doing going way really').split(' '));
+// a file is used only when it really matches: the title, or at least two different words from the question
+const MIN_SCORE = 2;
 const words = (s) => [...new Set(String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]+/g, ' ').split(' ').filter((w) => w.length >= 3 && !STOP.has(w)))];
 export function pickForPlan(items, query, { chars = LIMITS.planChars, itemChars = LIMITS.planItemChars } = {}) {
   const q = words(query);
@@ -175,7 +179,7 @@ export function pickForPlan(items, query, { chars = LIMITS.planChars, itemChars 
     let s = 0;
     for (const w of q) { if (t.includes(` ${w} `)) s += 3; else if (b.includes(` ${w} `)) s += 1; }
     return { it, s };
-  }).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  }).filter((x) => x.s >= MIN_SCORE).sort((a, b) => b.s - a.s);
   let out = '';
   for (const { it } of scored) {
     const body = String(it.body || '').replace(/\s+/g, ' ').trim();

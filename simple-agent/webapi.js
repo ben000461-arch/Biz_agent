@@ -156,7 +156,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     }
   };
   const person = (req) => (/^[0-9a-f-]{36}$/i.test(String(req.query.person || '')) ? String(req.query.person) : '');
-  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage', '/office/ask'], cors, (_req, res) => res.status(204).end());
+  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage', '/office/ask', '/office/company', '/office/appearance', '/office/logo', '/office/logo/remove', '/office/delete-request'], cors, (_req, res) => res.status(204).end());
   router.get('/office/me', cors, limitIp, whoOffice, run(async (req) => {
     const b = await office.business(req.member.chatId);
     // only an owner whose business also signed up for Agent gets the link over to the Agent dashboard
@@ -246,6 +246,18 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   // ---- Google: each person connects their own (officegoogle.js). The owner can turn it off in Rules.
   const noGoogle = { status: 404, body: { error: 'off', message: 'Google isn’t set up yet.' } };
   router.post('/office/ask', cors, limitIp, json, whoOffice, run((req) => (ops.officeAsk ? ops.officeAsk(req.member, req.body) : { status: 404, body: { error: 'off', message: 'Chat isn’t available yet.' } })));
+  // ---- Settings > Company / Appearance (owner edits; everyone in the office can read)
+  const ownerOnly = { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can change this.' } };
+  const tryAgain = (what) => ({ status: 503, body: { error: 'unavailable', message: `Couldn’t ${what} right now. Try again in a moment.` } });
+  const shaped = (r, what, ok) => (r.error === 'owner_only' ? ownerOnly : r.error === 'unavailable' ? tryAgain(what) : r.error ? { status: 400, body: { error: r.error, message: r.message || 'That didn’t look right.' } } : { body: ok(r) });
+  router.get('/office/company', cors, limitIp, whoOffice, run(async (req) => { const r = await office.company(req.member); return r.error ? tryAgain('load your company details') : { body: r }; }));
+  router.post('/office/company', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.setCompany(req.member, req.body), 'save your company details', (r) => ({ ok: true, name: r.name, profile: r.profile }))));
+  router.post('/office/appearance', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.setAccent(req.member, req.body?.accent ?? null), 'save the colors', (r) => ({ ok: true, accent: r.accent }))));
+  const logoJson = express.json({ limit: '1500kb' }); // a 1 MB picture, base64
+  router.get('/office/logo', cors, limitIp, whoOffice, run(async (req) => { const r = await office.logo(req.member); return r.error ? tryAgain('load your logo') : { body: r }; }));
+  router.post('/office/logo', cors, limitIp, logoJson, whoOffice, run(async (req) => shaped(await office.setLogo(req.member, req.body?.dataUrl), 'save the logo', (r) => ({ ok: true, logoV: r.logoV }))));
+  router.post('/office/logo/remove', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.removeLogo(req.member), 'remove the logo', () => ({ ok: true }))));
+  router.post('/office/delete-request', cors, limitIp, json, whoOffice, run((req) => (ops.officeDeleteRequest ? ops.officeDeleteRequest(req.member, req.body) : { status: 404, body: { error: 'off' } })));
   router.get('/office/usage', cors, limitIp, whoOffice, run(async (req) => {
     const u = await office.usage(req.member);
     return u.error ? { status: 503, body: { error: 'unavailable', message: 'Couldn’t load usage right now.' } } : { body: u };

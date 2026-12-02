@@ -118,7 +118,7 @@ ok(cleanOfficeUrl('javascript:alert(1)') === 'https://www.co-optech.com/office/'
   ok(f.get('line_items[0][price]') === 'price_cloud' && !f.get('line_items[1][price]'), 'cloud = one line item');
   ok(f.get('subscription_data[metadata][office]') === '1' && f.get('subscription_data[metadata][chat_id]') === '111', 'subscription tagged as office');
   ok(f.get('customer_email') === 'owner@acme.test', 'owner email prefilled');
-  ok(f.get('success_url') === 'https://www.co-optech.com/office/?billing=success#account', 'returns to Office account page');
+  ok(f.get('success_url') === 'https://www.co-optech.com/office/?billing=success#account/plan', 'returns to Office account page');
   ok(!f.get('client_reference_id') || f.get('client_reference_id') === '111', 'reference is the office');
 
   w.calls.length = 0;
