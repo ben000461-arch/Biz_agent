@@ -61,6 +61,7 @@ import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
 import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
+import { cleanAskTurns, askPrompt } from './officeask.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2572,6 +2573,11 @@ const NOT_CONNECTED = { status: 409, body: { error: 'not_connected', message: 'Y
 const RECONNECT = { status: 409, body: { error: 'reconnect', message: 'Your Google connection expired. Send /connect google to your agent in Telegram.' } };
 const bad = (message) => ({ status: 400, body: { error: 'invalid', message } });
 
+// ---- "Ask Agent" chat helpers (office dashboard): see officeask.js
+const ASK_WINDOW_MS = 10 * 60_000, ASK_PER_WINDOW = 30;
+const askHits = new Map();
+setInterval(() => { const t = Date.now(); for (const [k, v] of askHits) if (!v.some((x) => t - x < ASK_WINDOW_MS)) askHits.delete(k); }, ASK_WINDOW_MS).unref?.();
+
 const webOps = {
   // The "Agent" browser extension: plan steps for the page the employee is on (nothing runs until they approve).
   async agentPlan(tenant, b, userId = '') {
@@ -2713,6 +2719,45 @@ const webOps = {
   // ---- Office: which AI the office's Agent uses (owner sets it; everyone in the office can see which)
   async officeAI(member) {
     return { body: { available: officeAI.enabled, ai: officeAI.describe(member.chatId), canEdit: member.role === 'owner' && officeAI.enabled } };
+  },
+  // ---- Office: "Ask Agent" chat. Answers from the office's approved Knowledge (and, for the owner, this week's
+  // numbers) using the office's own AI choice. Answers only: nothing on any site or account changes from here.
+  // Chats are never stored: the page keeps them until it's closed, and the log records only that a question was asked.
+  async officeAsk(member, b) {
+    const turns = cleanAskTurns(b?.messages);
+    if (turns.error) return { status: 400, body: { error: turns.error, message: turns.message } };
+    const now = Date.now(), key = String(member.userId);
+    const hits = (askHits.get(key) || []).filter((t) => now - t < ASK_WINDOW_MS);
+    if (hits.length >= ASK_PER_WINDOW) return { status: 429, body: { error: 'slow', message: 'That’s a lot of questions in a few minutes. Give it a minute and try again.' } };
+    hits.push(now); askHits.set(key, hits);
+    const tenant = store.get(member.chatId);
+    if (!tenant) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t reach your office right now. Try again in a moment.' } };
+    const asked = turns.list.filter((t) => t.role === 'you').map((t) => t.text).join(' ');
+    const [biz, facts, week] = await Promise.all([
+      office.business(member.chatId).catch(() => null),
+      knowledge.forPlan(member.chatId, asked),
+      office.summary(member).catch(() => null),
+    ]);
+    const sources = [...String(facts || '').matchAll(/^- ([^:\n]{1,120}):/gm)].map((m) => m[1].trim()).slice(0, 6);
+    const { system, user } = askPrompt({ business: biz?.name || 'your office', owner: member.role === 'owner', name: member.name || '', facts, week: week && !week.error ? week : null, turns: turns.list });
+    const own = officeAI.enabled ? officeAI.forOffice(member.chatId) : null;
+    let reply = '';
+    try {
+      if (own) reply = await own.ask({ system, user, maxTokens: 1200 });
+      else {
+        const tiers = [...(llm.available('agent') ? ['agent'] : []), ...llm.tiersFor(null, 'writer').filter((t) => t !== 'local')];
+        const r = await als.run({ tenant }, () => llm.call({ tiers, role: 'writer', system, user, maxTokens: 1200, timeoutMs: 45_000 }));
+        reply = r.text;
+      }
+    } catch (e) {
+      if (own) return { status: e?.code === 'busy' ? 429 : 502, body: { error: 'office_ai', message: `${e?.userFacing ? e.message : `${own.label} didn’t answer.`} (Your office uses its own AI; the owner can check it on the Rules page.)` } };
+      const busy = (e?.attempts || []).some((a) => /http (413|429)/.test(a.reason || ''));
+      return busy ? { status: 429, body: { error: 'busy', message: 'The AI is at its limit for this minute. Try again in about a minute.' } } : { status: 503, body: { error: 'model', message: 'Couldn’t reach the AI right now. Try again in a moment.' } };
+    }
+    reply = String(reply || '').replace(/\r/g, '').trim().slice(0, 6000);
+    if (!reply) return { status: 502, body: { error: 'empty', message: 'The AI sent back an empty answer. Try asking again.' } };
+    logEvent(tenant, { kind: 'action', action: 'office_ask', status: 'answered', detail: own ? own.label : 'co|op AI' });
+    return { body: { reply, sources, ai: own ? own.label : 'co|op AI' } };
   },
   async officeAISet(member, b) {
     if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can change which AI Agent uses.' } };
