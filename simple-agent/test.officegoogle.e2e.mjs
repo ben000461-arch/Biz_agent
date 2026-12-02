@@ -114,7 +114,7 @@ try {
   check('only drafts + calendar are asked for (nothing that reads or sends mail)', !/gmail\.(send|readonly|modify)|drive/.test(link.searchParams.get('scope')));
   const state = link.searchParams.get('state');
   let res = await cb(`code=GOOD&state=${state}`);
-  check('after Google, they land back on their Office Account page', res.status === 302 && res.headers.get('location') === 'https://www.co-optech.com/office/?google=connected#account', `${res.status} ${res.headers.get('location')}`);
+  check('after Google, they land back on their Office Account page', res.status === 302 && res.headers.get('location') === 'https://www.co-optech.com/office/?google=connected#account/connections', `${res.status} ${res.headers.get('location')}`);
   check('the link works once only', (await cb(`code=GOOD&state=${state}`)).status === 400);
   r = await call('/web/office/google', { method: 'GET' });
   check('now connected, showing which Google account', r.body.connected === true && r.body.email === 'sam.personal@gmail.test', JSON.stringify(r.body));
@@ -123,10 +123,10 @@ try {
   check('the saved sign-in is encrypted (no token in the file)', !/RT1|AT1/.test(conn) && conn.includes(`u:${U(2)}`));
   r = await call('/web/office/google/connect', { tok: TOK.owner, body: {} });
   res = await cb(`error=access_denied&state=${new URL(r.body.url).searchParams.get('state')}`);
-  check('cancelling on Google’s screen goes back to Office, saying so', res.status === 302 && /google=cancelled#account$/.test(res.headers.get('location')));
+  check('cancelling on Google’s screen goes back to Office, saying so', res.status === 302 && /google=cancelled#account\/connections$/.test(res.headers.get('location')));
   r = await call('/web/office/google/connect', { tok: TOK.owner, body: {} });
   res = await cb(`code=BAD&state=${new URL(r.body.url).searchParams.get('state')}`);
-  check('a failed sign-in goes back to Office too (no token details in the address)', res.status === 302 && /google=failed#account$/.test(res.headers.get('location')));
+  check('a failed sign-in goes back to Office too (no token details in the address)', res.status === 302 && /google=failed#account\/connections$/.test(res.headers.get('location')));
 
   console.log('\n[planning with Google]');
   nextPlan = { say: 'Drafting it.', steps: [{ do: 'gmail_draft', to: 'tom@acme.test', subject: 'Your quote', value: 'Hi Tom,\n\nHere is the quote.' }] };

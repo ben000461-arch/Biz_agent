@@ -316,7 +316,7 @@ export function mountBilling(app, {
       const mail = String(email || '').trim();
       const session = await stripe('POST', 'checkout/sessions', {
         mode: 'subscription', client_reference_id: String(chatId), line_items: items, allow_promotion_codes: true,
-        success_url: `${officeUrl}?billing=success#account`, cancel_url: `${officeUrl}?billing=cancelled#account`,
+        success_url: `${officeUrl}?billing=success#account/plan`, cancel_url: `${officeUrl}?billing=cancelled#account/plan`,
         metadata: { chat_id: String(chatId), kind: `office_${plan}` },
         subscription_data: { metadata: { chat_id: String(chatId), office: '1', plan } },
         ...(row?.stripe_customer_id ? { customer: row.stripe_customer_id } : (/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(mail) ? { customer_email: mail } : {})),
@@ -344,11 +344,19 @@ export function mountBilling(app, {
         return { seats: n, changed: true };
       });
     },
+    // stop renewing at the end of the paid period (a deletion request): nothing more is charged
+    async cancelAtEnd(chatId) {
+      if (!officeOn) return { skipped: 'off' };
+      const row = await officeGet(String(chatId));
+      if (!row?.stripe_subscription_id || !LIVE_STATUSES.includes(row.status)) return { skipped: 'no_plan' };
+      await stripe('POST', `subscriptions/${encodeURIComponent(row.stripe_subscription_id)}`, { cancel_at_period_end: true });
+      return { ok: true };
+    },
     async portal(chatId) {
       if (!officeOn) return { error: 'off' };
       const row = await officeGet(String(chatId));
       if (!row?.stripe_customer_id) return { error: 'no_billing' };
-      const s = await stripe('POST', 'billing_portal/sessions', { customer: row.stripe_customer_id, return_url: `${officeUrl}#account` });
+      const s = await stripe('POST', 'billing_portal/sessions', { customer: row.stripe_customer_id, return_url: `${officeUrl}#account/plan` });
       if (!s?.url) throw new Error('no portal url');
       return { url: s.url };
     },
