@@ -2616,7 +2616,7 @@ const webOps = {
     const extra = { failure: cleanFailure(b.failure), url: typeof b.page?.url === 'string' ? b.page.url : '', knowledge: facts, google: gtext };
     // With a screenshot and a model that can see, plan from the picture + the list; otherwise (or if that model
     // fails) plan from the list alone, exactly as before. The picture is used for this one call and never kept.
-    const shot = cleanShot(b.screenshot);
+    const shot = rules && rules.screen === false ? null : cleanShot(b.screenshot); // the office said: read the page only
     let data, saw = false;
     // an office that chose its own AI (its key, or its local model) plans with that and nothing else: if it fails,
     // Agent says so and stops. It never quietly sends the page to co|op's cloud instead.
