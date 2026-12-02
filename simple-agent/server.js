@@ -282,6 +282,7 @@ if (vault) {
 }
 
 const app = express();
+app.disable('x-powered-by'); // don't announce what the server runs on
 
 // ---------------------------------------------------------------------------
 // Small helpers

@@ -255,7 +255,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   router.post('/office/appearance', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.setAccent(req.member, req.body?.accent ?? null), 'save the colors', (r) => ({ ok: true, accent: r.accent }))));
   const logoJson = express.json({ limit: '1500kb' }); // a 1 MB picture, base64
   router.get('/office/logo', cors, limitIp, whoOffice, run(async (req) => { const r = await office.logo(req.member); return r.error ? tryAgain('load your logo') : { body: r }; }));
-  router.post('/office/logo', cors, limitIp, logoJson, whoOffice, run(async (req) => shaped(await office.setLogo(req.member, req.body?.dataUrl), 'save the logo', (r) => ({ ok: true, logoV: r.logoV }))));
+  router.post('/office/logo', cors, limitIp, whoOffice, logoJson, run(async (req) => shaped(await office.setLogo(req.member, req.body?.dataUrl), 'save the logo', (r) => ({ ok: true, logoV: r.logoV }))));
   router.post('/office/logo/remove', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.removeLogo(req.member), 'remove the logo', () => ({ ok: true }))));
   router.post('/office/delete-request', cors, limitIp, json, whoOffice, run((req) => (ops.officeDeleteRequest ? ops.officeDeleteRequest(req.member, req.body) : { status: 404, body: { error: 'off' } })));
   router.get('/office/usage', cors, limitIp, whoOffice, run(async (req) => {
