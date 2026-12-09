@@ -53,6 +53,7 @@ import { createWebAuth, mountWebChat } from './webchat.js';
 import { mountBilling } from './billing.js';
 import { mountToolRequests } from './toolrequests.js';
 import { mountInquiries } from './inquiries.js';
+import { createPilots, MAX_PEOPLE as PILOT_MAX_PEOPLE } from './pilots.js';
 import { mountToolConn } from './toolconn.js';
 import { parseWhen, parseDuration, deriveTitle, looksLikeBooking, formatWhen, tzAbbrev, clock12, validTz, zonedParts, parseSchedule, describeSchedule, dueAt, nextRuns, localDate, startOfLocalDay, fromLocal, fixBookingTypos } from './when.js';
 import * as agentKit from './agents.js';
@@ -2325,6 +2326,12 @@ async function handleMessageInner(message) {
 
   const isAdmin = Boolean(ADMIN_ID) && String(fromId) === ADMIN_ID;
 
+  // Owner-only free-pilot commands (/pilots, /pilot_approve_N, /pilot_deny_N, /pilot_extend_<office> D, /pilot_delete_<office>)
+  if (isAdmin && /^\/pilot/i.test(text) && typeof pilots !== 'undefined') {
+    const reply = await pilots.adminCommand(text);
+    if (reply) return sendTelegramMessage(chatId, reply);
+  }
+
   // Owner-only tool request commands (/tool_requests, /tool_approve_N, /tool_deny_N, /tool_ready_N)
   if (isAdmin && /^\/tool_/i.test(text) && typeof toolReq !== 'undefined') {
     const reply = await toolReq.adminCommand(text, fromId);
@@ -2549,6 +2556,25 @@ const billing = mountBilling(app, { auth: webAuth, entitlements, getTenant: (cha
 const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, adminId: ADMIN_ID, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), describeChat: (chatId) => store.get(chatId)?.name || store.get(chatId)?.business || '', log: console.log });
 // Public website forms (Team page applications, investor interest, pilot requests): saved to Supabase, owner told on Telegram.
 mountInquiries(app, { supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: ADMIN_ID ? (t) => sendTelegramMessage(ADMIN_ID, t) : null, log: console.log });
+
+// Free 30-day pilots for offices (pilots.js): approved in Telegram, checked before AI work and invites.
+const pilots = createPilots({
+  supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, store, office, entitlements,
+  notify: ADMIN_ID ? (t) => sendTelegramMessage(ADMIN_ID, t) : null,
+  inviteOpts: { redirectTo: (() => { try { return `${new URL(SITE_URL).origin}/office/`; } catch { return undefined; } })() }, // same place team invites land
+  log: console.log,
+});
+if (pilots.enabled) {
+  const sweep = () => pilots.sweep().catch(() => {});
+  setTimeout(sweep, 60_000).unref?.();
+  setInterval(sweep, 6 * 60 * 60 * 1000).unref?.();
+}
+// the pilot's state for an office, or null. An office whose pilot ended can still open its dashboard, but no AI work runs.
+async function pilotEnded(chatId) {
+  if (!pilots.enabled) return false;
+  try { const p = await pilots.state(chatId); return Boolean(p && !p.error && p.ended); } catch { return false; }
+}
+const PILOT_ENDED_MSG = 'Your office’s free pilot has ended, so the AI is paused. Your owner can pick a plan on the Billing page to keep going.';
 const toolConn = mountToolConn(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), log: console.log });
 console.log('Tool connections: ' + (toolConn.enabled ? 'on' : 'off (set TOOLCONN_KEY)'));
 mountWebChat(app, {
@@ -2600,6 +2626,7 @@ const webOps = {
     if (request.length > 1000) return { status: 400, body: { error: 'too_long', message: 'That request is too long. Keep it under 1,000 characters.' } };
     const c = cleanSnapshot(b.page);
     if (!c.ok) return { status: 400, body: { error: 'page', message: "I can't work on this kind of page." } };
+    if (await pilotEnded(tenant.chatId)) return { status: 402, body: { error: 'pilot_ended', message: PILOT_ENDED_MSG } };
     const ent = await entFor(tenant);
     if (ent && !ent.canUse) return pausedBody(ent);
     const rl = entitlements.enabled ? meter.allowMessage(tenant.chatId, ent?.plan?.perMinute) : { ok: true };
@@ -2751,6 +2778,7 @@ const webOps = {
   // numbers) using the office's own AI choice. Answers only: nothing on any site or account changes from here.
   // Chats are never stored: the page keeps them until it's closed, and the log records only that a question was asked.
   async officeAsk(member, b) {
+    if (await pilotEnded(member.chatId)) return { status: 402, body: { error: 'pilot_ended', message: PILOT_ENDED_MSG } };
     const turns = cleanAskTurns(b?.messages);
     if (turns.error) return { status: 400, body: { error: turns.error, message: turns.message } };
     const now = Date.now(), key = String(member.userId);
@@ -2795,6 +2823,9 @@ const webOps = {
     return { body: { ok: true, ai: r.ai } };
   },
   // ---- Office: the office's plan (everyone sees which; only the owner can buy or manage it)
+  async officePilot(chatId) {
+    return pilots.enabled ? pilots.state(chatId) : null;
+  },
   async officeBilling(member) {
     if (member.role !== 'owner') return { body: { available: false } }; // what the office pays is the owner's business
     try {
@@ -2817,6 +2848,18 @@ const webOps = {
   // Managed: inviting someone adds a person to the bill once they join, so the owner says yes first.
   // Returns null to let the invite go ahead, or an answer that asks the dashboard to confirm.
   async officeSeatGate(member, b) {
+    // free pilot: up to PILOT_MAX_PEOPLE people (joined or invited), nobody new once it has ended, and no cost question
+    if (member.role === 'owner' && pilots.enabled) {
+      let p = null;
+      try { p = await pilots.state(member.chatId); } catch { p = null; }
+      if (p && !p.error) {
+        if (p.ended) return { status: 402, body: { error: 'pilot_ended', message: 'Your free pilot has ended. Pick a plan on the Billing page to add people.' } };
+        const t = await office.team(member).catch(() => null);
+        const count = Array.isArray(t?.people) ? t.people.filter((x) => x.status === 'active' || x.status === 'invited').length : null;
+        if (count != null && count >= PILOT_MAX_PEOPLE) return { status: 409, body: { error: 'pilot_full', message: `Free pilots are for up to ${PILOT_MAX_PEOPLE} people. Pick a plan on the Billing page to add more.` } };
+        return null;
+      }
+    }
     if (member.role !== 'owner' || !billing.office.enabled || b?.approveCost === true) return null;
     let plan = null;
     try { plan = await billing.office.planOf(member.chatId); } catch { return { status: 503, body: { error: 'unavailable', message: 'Couldn’t check your plan right now. Try again in a moment.' } }; }

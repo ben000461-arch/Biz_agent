@@ -20,6 +20,7 @@
 //   * The plan itself is still written by entitlements.setPlan (the same door your admin command uses).
 //   * No Stripe key, token, or request body is ever logged.
 //   * Not configured (no STRIPE_SECRET_KEY)? Every route answers 501 {error:'billing_off'} and the dashboard falls back.
+import { pilotState } from './pilots.js';
 import crypto from 'node:crypto';
 import express from 'express';
 
@@ -286,9 +287,10 @@ export function mountBilling(app, {
     async status(chatId) {
       if (!officeOn) return { available: false };
       const row = await officeGet(String(chatId));
-      const live = Boolean(row && LIVE_STATUSES.includes(row.status));
+      const pilot = pilotState(row, now());
+      const live = Boolean(row && LIVE_STATUSES.includes(row.status)) && !(pilot && pilot.ended);
       return {
-        available: true,
+        available: true, pilot,
         plan: live ? row.plan : null, status: row?.status || null, label: live ? OFFICE_LABEL[row.plan] || row.plan : null,
         seats: live && row.plan === 'managed' ? Number(row.seats || 0) : null,
         periodEnd: live ? row.current_period_end || null : null, cancelAtEnd: live ? Boolean(row.cancel_at_end) : false,
@@ -302,6 +304,8 @@ export function mountBilling(app, {
     async planOf(chatId) {
       if (!officeOn) return null;
       const row = await officeGet(String(chatId));
+      const pilot = pilotState(row, now());
+      if (pilot) return pilot.ended ? null : row.plan;
       return row && LIVE_STATUSES.includes(row.status) ? row.plan : null;
     },
     async checkout(chatId, { plan, email, seats = 1 } = {}) {
