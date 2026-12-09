@@ -29,3 +29,25 @@ Quick check from Terminal:  pmset -g | grep -E " sleep| displaysleep"   (sleep s
 
 ## Never put in this file or in chat
 API keys, bot tokens, .env contents, the Supabase service key.
+
+# Running on Render (api.co-optech.com) — the normal setup from Dec 2026
+
+The server runs on Render so a home Wi-Fi or power outage can't take co|op down.
+Setup: `render.yaml` at the top of the repo (Starter plan + 1 GB disk at /var/data).
+
+## Where things live
+- Saved data (businesses, notes, encrypted connections, models list): /var/data/data
+- Files the agent makes: /var/data/workspaces
+- Render takes a snapshot of the disk every 24 hours.
+- Secrets live only in Render -> coop-api -> Environment. Never in git, never in chat.
+- No local model on Render (OLLAMA_HOST=off). Everything uses the hosted models.
+
+## Everyday
+- Deploy: push to phase1-plans. Render builds and restarts by itself (a few seconds offline, because of the disk).
+- Is it up?  https://api.co-optech.com/health  -> {"ok":true}
+- Logs: Render dashboard -> coop-api -> Logs.
+- Restart: Render dashboard -> coop-api -> Manual Deploy -> Restart service.
+
+## Never run the Mac copy and the Render copy at the same time
+Both would answer Telegram and both would write their own copy of the data. The Mac copy is the
+backup plan only: if Render ever has a long outage, stop Render, copy /var/data back, start the Mac.

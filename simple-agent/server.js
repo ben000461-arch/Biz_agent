@@ -156,7 +156,7 @@ async function settle(ctx, tenant, action, kind) {
     return null;
   }
 }
-console.log(`Models: hosted ${process.env.GROQ_API_KEY ? 'on' : 'OFF (no GROQ_API_KEY: everything runs on the local model)'} [small ${llm.names.small}, large ${llm.names.large}, vision ${llm.available('vision') ? llm.names.vision : 'off'}, agent ${llm.available('agent') ? llm.names.agent : 'off'}], local ${llm.names.local}. Plans: ${entitlements.enabled ? 'on' : 'OFF (no Supabase settings: every business runs in limited mode)'}.`);
+console.log(`Models: hosted ${process.env.GROQ_API_KEY ? 'on' : 'OFF (no GROQ_API_KEY: everything runs on the local model)'} [small ${llm.names.small}, large ${llm.names.large}, vision ${llm.available('vision') ? llm.names.vision : 'off'}, agent ${llm.available('agent') ? llm.names.agent : 'off'}], local ${llm.available('local') ? llm.names.local : 'off'}. Plans: ${entitlements.enabled ? 'on' : 'OFF (no Supabase settings: every business runs in limited mode)'}.`);
 // Commands a paused (frozen) customer may still use: seeing help, and disconnecting their own accounts.
 const FROZEN_OK_COMMANDS = new Set(['/start', '/help', '/connections', '/deleteaccount', '/deleteaccount_confirm', '/disconnect', '/disconnect_google', '/disconnect_github', '/disconnect_model', '/unlink']);
 function logEvent(tenant, row) {
@@ -283,6 +283,13 @@ if (vault) {
 
 const app = express();
 app.disable('x-powered-by'); // don't announce what the server runs on
+// Behind a hosting proxy (Render, a tunnel) every request arrives from the proxy's address, so the per-IP
+// rate limits would lump every user together. TRUST_PROXY=1 tells Express to read the real client address
+// from the one proxy in front of it. Leave it unset when nothing sits in front of the server.
+{
+  const tp = String(process.env.TRUST_PROXY || '').trim();
+  if (tp) app.set('trust proxy', /^\d+$/.test(tp) ? Number(tp) : tp);
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -429,6 +436,9 @@ async function callLocalModel(systemPrompt, userText, { role = 'router', history
 // is silent for 5 minutes — which is exactly what happened on a slow computer.
 // A big window so a whole file fits; the long timeout covers loading the model.
 async function callCodeText(systemPrompt, userText, { json = false } = {}) {
+  if (/^(off|none|false|0)?$/i.test(String(OLLAMA_HOST).trim())) {
+    throw new Error('This server has no local coding model. Connect a cloud model with /model to use coding tasks.');
+  }
   let res;
   try {
     res = await fetch(`${OLLAMA_HOST}/api/chat`, {

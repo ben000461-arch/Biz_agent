@@ -40,10 +40,12 @@ export function createLLM({
     vision: models.vision || 'qwen/qwen3.8-27b',
     agent: agent?.model || null,
   };
+  // OLLAMA_HOST=off (e.g. on a cloud server with no local model) takes the local tier out of every fallback list
+  const localOn = Boolean(ollamaHost) && !/^(off|none|false|0)$/i.test(String(ollamaHost).trim());
   const hosted = (tier) => tier === 'small' || tier === 'large' || tier === 'vision' || tier === 'agent';
   const keyFor = (tier) => (tier === 'agent' ? agent?.key || '' : groqKey);
   const baseFor = (tier) => (tier === 'agent' ? String(agent?.base || '').replace(/\/+$/, '') : groqBase);
-  const available = (tier) => (tier === 'agent' ? Boolean(agent?.base && agent?.key && agent?.model) : hosted(tier) ? Boolean(groqKey) && Boolean(names[tier]) : tier === 'local');
+  const available = (tier) => (tier === 'agent' ? Boolean(agent?.base && agent?.key && agent?.model) : hosted(tier) ? Boolean(groqKey) && Boolean(names[tier]) : tier === 'local' && localOn);
 
   // One attempt against one model. Returns { text, usage } or throws { retryable, message }.
   async function once(tier, { system, user, history, json, temperature, maxTokens, timeoutMs, image }) {
