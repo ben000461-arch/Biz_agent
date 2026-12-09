@@ -52,6 +52,7 @@ import { PLANS as PLAN_TABLE, SETTABLE_PLANS, creditCost } from './plans.js';
 import { createWebAuth, mountWebChat } from './webchat.js';
 import { mountBilling } from './billing.js';
 import { mountToolRequests } from './toolrequests.js';
+import { mountInquiries } from './inquiries.js';
 import { mountToolConn } from './toolconn.js';
 import { parseWhen, parseDuration, deriveTitle, looksLikeBooking, formatWhen, tzAbbrev, clock12, validTz, zonedParts, parseSchedule, describeSchedule, dueAt, nextRuns, localDate, startOfLocalDay, fromLocal, fixBookingTypos } from './when.js';
 import * as agentKit from './agents.js';
@@ -156,7 +157,7 @@ async function settle(ctx, tenant, action, kind) {
     return null;
   }
 }
-console.log(`Models: hosted ${process.env.GROQ_API_KEY ? 'on' : 'OFF (no GROQ_API_KEY: everything runs on the local model)'} [small ${llm.names.small}, large ${llm.names.large}, vision ${llm.available('vision') ? llm.names.vision : 'off'}, agent ${llm.available('agent') ? llm.names.agent : 'off'}], local ${llm.names.local}. Plans: ${entitlements.enabled ? 'on' : 'OFF (no Supabase settings: every business runs in limited mode)'}.`);
+console.log(`Models: hosted ${process.env.GROQ_API_KEY ? 'on' : 'OFF (no GROQ_API_KEY: everything runs on the local model)'} [small ${llm.names.small}, large ${llm.names.large}, vision ${llm.available('vision') ? llm.names.vision : 'off'}, agent ${llm.available('agent') ? llm.names.agent : 'off'}], local ${llm.available('local') ? llm.names.local : 'off'}. Plans: ${entitlements.enabled ? 'on' : 'OFF (no Supabase settings: every business runs in limited mode)'}.`);
 // Commands a paused (frozen) customer may still use: seeing help, and disconnecting their own accounts.
 const FROZEN_OK_COMMANDS = new Set(['/start', '/help', '/connections', '/deleteaccount', '/deleteaccount_confirm', '/disconnect', '/disconnect_google', '/disconnect_github', '/disconnect_model', '/unlink']);
 function logEvent(tenant, row) {
@@ -282,6 +283,14 @@ if (vault) {
 }
 
 const app = express();
+app.disable('x-powered-by'); // don't announce what the server runs on
+// Behind a hosting proxy (Render, a tunnel) every request arrives from the proxy's address, so the per-IP
+// rate limits would lump every user together. TRUST_PROXY=1 tells Express to read the real client address
+// from the one proxy in front of it. Leave it unset when nothing sits in front of the server.
+{
+  const tp = String(process.env.TRUST_PROXY || '').trim();
+  if (tp) app.set('trust proxy', /^\d+$/.test(tp) ? Number(tp) : tp);
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -428,6 +437,9 @@ async function callLocalModel(systemPrompt, userText, { role = 'router', history
 // is silent for 5 minutes — which is exactly what happened on a slow computer.
 // A big window so a whole file fits; the long timeout covers loading the model.
 async function callCodeText(systemPrompt, userText, { json = false } = {}) {
+  if (/^(off|none|false|0)?$/i.test(String(OLLAMA_HOST).trim())) {
+    throw new Error('This server has no local coding model. Connect a cloud model with /model to use coding tasks.');
+  }
   let res;
   try {
     res = await fetch(`${OLLAMA_HOST}/api/chat`, {
@@ -2535,6 +2547,8 @@ const knowledge = createKnowledge({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY
 const officeAI = createOfficeAI({ vault, allowPrivate: process.env.OFFICE_AI_ALLOW_PRIVATE === '1' });
 const billing = mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
 const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, adminId: ADMIN_ID, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), describeChat: (chatId) => store.get(chatId)?.name || store.get(chatId)?.business || '', log: console.log });
+// Public website forms (Team page applications, investor interest, pilot requests): saved to Supabase, owner told on Telegram.
+mountInquiries(app, { supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: ADMIN_ID ? (t) => sendTelegramMessage(ADMIN_ID, t) : null, log: console.log });
 const toolConn = mountToolConn(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), log: console.log });
 console.log('Tool connections: ' + (toolConn.enabled ? 'on' : 'off (set TOOLCONN_KEY)'));
 mountWebChat(app, {
@@ -2615,7 +2629,7 @@ const webOps = {
     const extra = { failure: cleanFailure(b.failure), url: typeof b.page?.url === 'string' ? b.page.url : '', knowledge: facts, google: gtext };
     // With a screenshot and a model that can see, plan from the picture + the list; otherwise (or if that model
     // fails) plan from the list alone, exactly as before. The picture is used for this one call and never kept.
-    const shot = cleanShot(b.screenshot);
+    const shot = rules && rules.screen === false ? null : cleanShot(b.screenshot); // the office said: read the page only
     let data, saw = false;
     // an office that chose its own AI (its key, or its local model) plans with that and nothing else: if it fails,
     // Agent says so and stops. It never quietly sends the page to co|op's cloud instead.

@@ -14,7 +14,10 @@
     "express": "^5.2.1",
     "mammoth": "^1.13.0",
     "pdfjs-dist": "^6.5.438",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-latest/xlsx-latest.tgz"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
 }

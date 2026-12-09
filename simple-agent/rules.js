@@ -7,6 +7,7 @@
 //             'every' = ask before every batch of steps, even later rounds of an approved task
 //   never     kinds of actions Agent may never take: paying/buying, sending, deleting
 //   google    may people connect their OWN Google, so Agent can save Gmail drafts and add calendar events
+//   screen    may Agent look at a picture of the page (private fields blacked out, never kept), or read it only
 //
 // A blocked site stops planning before any AI call. Forbidden steps are taken out of a plan before the
 // extension ever sees them, with a plain reason.
@@ -17,7 +18,7 @@ export const MAX_SITES = 100;
 export const GOOGLE_STEPS = new Set(['gmail_draft', 'calendar_add']); // run by the agent server with the person's own Google
 
 export function defaultRules() {
-  return { sites: { mode: 'any', allow: [], block: [] }, approval: 'small', never: { money: true, send: false, delete: false }, google: true };
+  return { sites: { mode: 'any', allow: [], block: [] }, approval: 'small', never: { money: true, send: false, delete: false }, google: true, screen: true };
 }
 
 // "https://www.Chase.com/login" -> "chase.com". -> '' when it isn't a site name.
@@ -51,7 +52,8 @@ export function cleanRules(input) {
   const approval = APPROVAL.includes(inp.approval) ? inp.approval : d.approval;
   const never = Object.fromEntries(NEVER.map((k) => [k, typeof inp.never?.[k] === 'boolean' ? inp.never[k] : d.never[k]]));
   const google = typeof inp.google === 'boolean' ? inp.google : d.google;
-  return { rules: { sites: { mode, allow: lists.allow, block: lists.block }, approval, never, google } };
+  const screen = typeof inp.screen === 'boolean' ? inp.screen : d.screen;
+  return { rules: { sites: { mode, allow: lists.allow, block: lists.block }, approval, never, google, screen } };
 }
 
 // Stored value (maybe old or partly missing) -> full rules, never throws
@@ -62,10 +64,21 @@ export function readRules(stored) {
   const d = defaultRules();
   const keep = (list) => (Array.isArray(list) ? [...new Set(list.map(normHost).filter(Boolean))].slice(0, MAX_SITES) : []);
   const allow = keep(stored?.sites?.allow), block = keep(stored?.sites?.block);
-  return { ...d, sites: { mode: stored?.sites?.mode === 'only' && allow.length ? 'only' : 'any', allow, block }, approval: APPROVAL.includes(stored?.approval) ? stored.approval : d.approval, never: { ...d.never, ...Object.fromEntries(NEVER.filter((k) => typeof stored?.never?.[k] === 'boolean').map((k) => [k, stored.never[k]])) }, google: typeof stored?.google === 'boolean' ? stored.google : d.google };
+  return { ...d, sites: { mode: stored?.sites?.mode === 'only' && allow.length ? 'only' : 'any', allow, block }, approval: APPROVAL.includes(stored?.approval) ? stored.approval : d.approval, never: { ...d.never, ...Object.fromEntries(NEVER.filter((k) => typeof stored?.never?.[k] === 'boolean').map((k) => [k, stored.never[k]])) }, google: typeof stored?.google === 'boolean' ? stored.google : d.google, screen: typeof stored?.screen === 'boolean' ? stored.screen : d.screen };
 }
 
 // May Agent work on this page? -> '' or the reason it may not
+// The rules as plain lines for the extension's popup ("set by your office")
+export function rulesSummary(r) {
+  const out = [];
+  out.push(r.approval === 'every' ? 'Asks before every step' : r.approval === 'task' ? 'Asks once before each task' : 'Small, safe steps run on their own; anything bigger asks first');
+  out.push(r.screen === false ? 'Reads the page only, doesn’t look at the screen' : 'May look at the screen (private fields blacked out, nothing saved)');
+  out.push(r.sites?.mode === 'only' ? `Works only on ${r.sites.allow.length} approved site${r.sites.allow.length === 1 ? '' : 's'}` : r.sites?.block?.length ? `Works on any site except ${r.sites.block.length} blocked` : 'Works on any site');
+  const nv = NEVER.filter((k) => r.never?.[k]).map((k) => ({ money: 'pay or buy', send: 'send', delete: 'delete' }[k]));
+  if (nv.length) out.push(`Never allowed to ${nv.join(', ').replace(/, ([^,]*)$/, ' or $1')}`);
+  return out;
+}
+
 export function siteProblem(rules, url) {
   let host = '';
   try { host = new URL(String(url || '')).hostname; } catch { host = ''; }

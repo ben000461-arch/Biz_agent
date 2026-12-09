@@ -1,3 +1,4 @@
+import { readRules, rulesSummary } from './rules.js';
 import crypto from 'crypto';
 // The website's Schedule and Agents tabs talk to these doors (next to POST /web/chat):
 //
@@ -100,7 +101,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   };
   const bigJson = express.json({ limit: '256kb' }); // a page snapshot is bigger than a normal request
   const planJson = express.json({ limit: '2mb' }); // ...and a plan may also carry one screenshot
-  router.options(['/agent/plan', '/agent/log', '/agent/google', '/agent/heartbeat'], corsAgent, (_req, res) => res.status(204).end());
+  router.options(['/agent/plan', '/agent/log', '/agent/google', '/agent/heartbeat', '/agent/me'], corsAgent, (_req, res) => res.status(204).end());
   router.post('/agent/plan', corsAgent, limitIp, planJson, whoAgent, run((req) => ops.agentPlan(req.tenant, req.body && typeof req.body === 'object' ? req.body : {}, req.userId)));
   // run one approved Google step (Gmail draft / calendar event) on the person's own Google (officegoogle.js)
   // the extension checking in (office members only): its version and a hash of its install code, nothing else
@@ -110,7 +111,23 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     if (m.error) return { body: { ok: true } }; // not in an office: nothing to report
     const k = typeof req.body?.k === 'string' && /^[0-9a-f]{64}$/.test(req.body.k) ? crypto.createHash('sha256').update(req.body.k).digest('hex') : '';
     await office.heartbeat({ ...m, userId: req.userId }, { version: typeof req.body?.v === 'string' ? req.body.v : '', keyHash: k });
-    return { body: { ok: true } };
+    const rr = await office.rulesFor(m.chatId).catch(() => null);
+    const r = readRules(rr && !rr.error ? rr : null);
+    return { body: { ok: true, rules: { approval: r.approval, screen: r.screen } } }; // so the extension follows the office without the popup
+  }));
+  // the extension's popup: which office you're signed in to, your usage this month and the office's rules
+  router.get('/agent/me', corsAgent, limitIp, whoAgent, run(async (req) => {
+    if (!office?.enabled) return { body: { office: null } };
+    const m = await office.member(req.userId);
+    if (m.error) return { body: { office: null } };
+    const member = { ...m, userId: req.userId };
+    const [biz, use, rr] = await Promise.all([office.business(m.chatId), office.usage(member).catch(() => null), office.rulesFor(m.chatId).catch(() => null)]);
+    const r = readRules(rr && !rr.error ? rr : null);
+    return { body: {
+      office: { name: biz?.name || 'Your office', accent: biz?.accent || null, role: m.role },
+      usage: use && !use.error ? { month: use.month, tasks: use.mine.tasks, done: use.mine.done, needsLook: use.mine.needsLook } : null,
+      rules: { approval: r.approval, screen: r.screen, lines: rulesSummary(r) },
+    } };
   }));
   // Chrome opens this link when someone removes the extension. The install code in it is the only proof needed
   // (it's random and only that browser knew it); it just marks the extension "removed" for the office's owner.
@@ -255,7 +272,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   router.post('/office/appearance', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.setAccent(req.member, req.body?.accent ?? null), 'save the colors', (r) => ({ ok: true, accent: r.accent }))));
   const logoJson = express.json({ limit: '1500kb' }); // a 1 MB picture, base64
   router.get('/office/logo', cors, limitIp, whoOffice, run(async (req) => { const r = await office.logo(req.member); return r.error ? tryAgain('load your logo') : { body: r }; }));
-  router.post('/office/logo', cors, limitIp, logoJson, whoOffice, run(async (req) => shaped(await office.setLogo(req.member, req.body?.dataUrl), 'save the logo', (r) => ({ ok: true, logoV: r.logoV }))));
+  router.post('/office/logo', cors, limitIp, whoOffice, logoJson, run(async (req) => shaped(await office.setLogo(req.member, req.body?.dataUrl), 'save the logo', (r) => ({ ok: true, logoV: r.logoV }))));
   router.post('/office/logo/remove', cors, limitIp, json, whoOffice, run(async (req) => shaped(await office.removeLogo(req.member), 'remove the logo', () => ({ ok: true }))));
   router.post('/office/delete-request', cors, limitIp, json, whoOffice, run((req) => (ops.officeDeleteRequest ? ops.officeDeleteRequest(req.member, req.body) : { status: 404, body: { error: 'off' } })));
   router.get('/office/usage', cors, limitIp, whoOffice, run(async (req) => {

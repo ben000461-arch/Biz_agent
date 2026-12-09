@@ -1,0 +1,40 @@
+# Render Blueprint for the co|op API (api.co-optech.com).
+# Secrets are NOT in this file: add them in the Render dashboard (Environment -> "Add from .env").
+services:
+  - type: web
+    name: coop-api
+    runtime: node
+    plan: starter
+    region: oregon
+    branch: phase1-plans
+    rootDir: simple-agent
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: coop-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      # where everything the server saves lives (the persistent disk; survives deploys and restarts)
+      - key: TENANTS_FILE
+        value: /var/data/data/tenants.json
+      - key: NOTES_FILE
+        value: /var/data/data/notes.json
+      - key: CONNECTIONS_FILE
+        value: /var/data/data/connections.json
+      - key: MODELS_FILE
+        value: /var/data/data/models.json
+      - key: WORKSPACES_DIR
+        value: /var/data/workspaces
+      # no Ollama on a cloud server: hosted models only
+      - key: OLLAMA_HOST
+        value: "off"
+      # Render's load balancer sits in front: read the real visitor address for rate limits
+      - key: TRUST_PROXY
+        value: "1"
+      - key: TZ
+        value: America/Los_Angeles
+      - key: NODE_VERSION
+        value: "22"
