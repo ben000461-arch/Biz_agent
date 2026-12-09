@@ -52,6 +52,7 @@ import { PLANS as PLAN_TABLE, SETTABLE_PLANS, creditCost } from './plans.js';
 import { createWebAuth, mountWebChat } from './webchat.js';
 import { mountBilling } from './billing.js';
 import { mountToolRequests } from './toolrequests.js';
+import { mountInquiries } from './inquiries.js';
 import { mountToolConn } from './toolconn.js';
 import { parseWhen, parseDuration, deriveTitle, looksLikeBooking, formatWhen, tzAbbrev, clock12, validTz, zonedParts, parseSchedule, describeSchedule, dueAt, nextRuns, localDate, startOfLocalDay, fromLocal, fixBookingTypos } from './when.js';
 import * as agentKit from './agents.js';
@@ -2546,6 +2547,8 @@ const knowledge = createKnowledge({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY
 const officeAI = createOfficeAI({ vault, allowPrivate: process.env.OFFICE_AI_ALLOW_PRIVATE === '1' });
 const billing = mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
 const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, adminId: ADMIN_ID, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), describeChat: (chatId) => store.get(chatId)?.name || store.get(chatId)?.business || '', log: console.log });
+// Public website forms (Team page applications, investor interest, pilot requests): saved to Supabase, owner told on Telegram.
+mountInquiries(app, { supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: ADMIN_ID ? (t) => sendTelegramMessage(ADMIN_ID, t) : null, log: console.log });
 const toolConn = mountToolConn(app, { auth: webAuth, supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: (t) => sendTelegramMessage(ADMIN_ID, t), notifyUser: (chatId, t) => sendTelegramMessage(chatId, t), log: console.log });
 console.log('Tool connections: ' + (toolConn.enabled ? 'on' : 'off (set TOOLCONN_KEY)'));
 mountWebChat(app, {
