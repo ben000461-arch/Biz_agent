@@ -2557,7 +2557,7 @@ const toolReq = mountToolRequests(app, { auth: webAuth, supabaseUrl: SUPABASE_UR
 // Public website forms (Team page applications, investor interest, pilot requests): saved to Supabase, owner told on Telegram.
 mountInquiries(app, { supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, notifyAdmin: ADMIN_ID ? (t) => sendTelegramMessage(ADMIN_ID, t) : null, log: console.log });
 
-// Free 30-day pilots for offices (pilots.js): approved in Telegram, checked before AI work and invites.
+// Free 14-day pilots for offices (pilots.js): approved in Telegram, checked before AI work and invites.
 const pilots = createPilots({
   supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, store, office, entitlements,
   notify: ADMIN_ID ? (t) => sendTelegramMessage(ADMIN_ID, t) : null,

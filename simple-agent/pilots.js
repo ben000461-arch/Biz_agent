@@ -1,4 +1,4 @@
-// Free 30-day pilots for offices.
+// Free 14-day pilots for offices.
 //
 // How a pilot works:
 //   1. An office asks on the website (inquiries.js, kind 'pilot'). The owner gets a Telegram note.
@@ -20,9 +20,9 @@
 //   /pilot_delete_<office>        delete an ended, unpaid pilot office and everything in it
 import crypto from 'crypto';
 
-export const PILOT_DAYS = 30;
+export const PILOT_DAYS = 14;
 export const MAX_PEOPLE = 5;
-export const WARN_DAYS = 7;
+export const WARN_DAYS = 3;
 export const DELETE_AFTER_DAYS = 14;
 const DAY = 864e5;
 const FILES_BUCKET = 'office-files'; // knowledge.js keeps uploaded files here
@@ -208,10 +208,10 @@ export function createPilots({
       const mark = async (field) => rest(`office_billing?chat_id=eq.${row.chat_id}&${field}=is.null`, { method: 'PATCH', body: { [field]: new Date(t).toISOString() }, prefer: 'return=representation' });
       if (!st.ended && st.daysLeft <= WARN_DAYS && !row.pilot_warned_at) {
         const m = await mark('pilot_warned_at');
-        if (m.rows.length) { tell(`⏳ ${name}'s free pilot ends in ${st.daysLeft} day${st.daysLeft === 1 ? '' : 's'}. A good time to call them.\nMore time: /pilot_extend_${row.chat_id} 14`); sent++; }
+        if (m.rows.length) { tell(`⏳ ${name}'s free pilot ends in ${st.daysLeft} day${st.daysLeft === 1 ? '' : 's'}. A good time to call them.\nMore time: /pilot_extend_${row.chat_id} 7`); sent++; }
       } else if (st.ended && !row.pilot_ended_at) {
         const m = await mark('pilot_ended_at');
-        if (m.rows.length) { tell(`🔚 ${name}'s free pilot ended without a plan. Their AI is paused; the dashboard asks them to pick a plan.\nMore time: /pilot_extend_${row.chat_id} 14\nTheir data is kept ${DELETE_AFTER_DAYS} days, then I'll ask you to delete it.`); sent++; }
+        if (m.rows.length) { tell(`🔚 ${name}'s free pilot ended without a plan. Their AI is paused; the dashboard asks them to pick a plan.\nMore time: /pilot_extend_${row.chat_id} 7\nTheir data is kept ${DELETE_AFTER_DAYS} days, then I'll ask you to delete it.`); sent++; }
       } else if (st.ended && t >= end + DELETE_AFTER_DAYS * DAY && !row.pilot_delete_asked_at) {
         const m = await mark('pilot_delete_asked_at');
         if (m.rows.length) { tell(`🗑 ${name}'s pilot ended ${DELETE_AFTER_DAYS} days ago and they haven't picked a plan. Delete their office and everything in it?\n/pilot_delete_${row.chat_id}`); sent++; }
@@ -230,7 +230,7 @@ export function createPilots({
       const r = await list();
       if (r.error) return r.error === 'off' ? 'Pilots are off (Supabase and the Office dashboard need to be set up).' : 'Couldn’t read the pilots right now. Try again in a minute.';
       if (!r.pilots.length) return 'No free pilots right now.';
-      return ['Free pilots:', ...r.pilots.map((p) => `• ${inert(p.name)}: ${p.ended ? 'ended' : `${p.daysLeft} day${p.daysLeft === 1 ? '' : 's'} left`} (ends ${p.endsAt ? fmtDate(p.endsAt) : '?'})  /pilot_extend_${p.chatId} 14`)].join('\n');
+      return ['Free pilots:', ...r.pilots.map((p) => `• ${inert(p.name)}: ${p.ended ? 'ended' : `${p.daysLeft} day${p.daysLeft === 1 ? '' : 's'} left`} (ends ${p.endsAt ? fmtDate(p.endsAt) : '?'})  /pilot_extend_${p.chatId} 7`)].join('\n');
     }
     if ((m = /^\/pilot_approve_(\d{1,12})(@\w+)?$/i.exec(t))) {
       const r = await approve(m[1]);

@@ -1,4 +1,4 @@
--- Free 30-day pilots (pilots.js). Run once in Supabase -> SQL Editor, AFTER inquiries.sql and office_billing.sql.
+-- Free 14-day pilots (pilots.js). Run once in Supabase -> SQL Editor, AFTER inquiries.sql and office_billing.sql.
 -- Safe to run again.
 
 -- which office a pilot request turned into
