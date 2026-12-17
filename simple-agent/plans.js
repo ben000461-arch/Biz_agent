@@ -53,6 +53,18 @@ export const PLANS = {
     models: { router: 'small', writer: 'large', chat: 'large', fallback: ['small', 'local'] },
     daily: {}, topups: 5, perMinute: 20,
   },
+  // Personal accounts (personal.js): one person. Their own daily/monthly task limits are counted in personal.js;
+  // these entries only pick the models and the per-minute limit.
+  personal: {
+    label: 'Personal Free', priceUsd: 0, credits: null,
+    models: { router: 'small', writer: 'large', chat: 'large', fallback: ['small', 'local'] },
+    daily: {}, topups: 0, perMinute: 10,
+  },
+  personal_plus: {
+    label: 'Personal Plus', priceUsd: 15, credits: null,
+    models: { router: 'small', writer: 'large', chat: 'large', fallback: ['small', 'local'] },
+    daily: {}, topups: 0, perMinute: 15,
+  },
   // Hand-picked early customers (your friend). Pro-level, no expiry unless you set one, switched by hand.
   pilot: {
     label: 'Pilot', priceUsd: 0, credits: 3500,

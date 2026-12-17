@@ -30,8 +30,8 @@ const LIVE_STATUSES = ['active', 'trialing', 'past_due'];
 const DEAD_STATUSES = ['canceled', 'unpaid', 'incomplete_expired'];
 const SIG_TOLERANCE_S = 300;
 const PLAN_LABEL = { starter: 'Starter ($19/mo)', pro: 'Pro ($49/mo)', business: 'Business ($99/mo)' };
-const OFFICE_PLANS = ['cloud', 'managed', 'local'];
-const OFFICE_LABEL = { cloud: 'Connect', managed: 'Managed', local: 'Private' };
+const OFFICE_PLANS = ['cloud', 'managed', 'local', 'personal_plus'];
+const OFFICE_LABEL = { cloud: 'Connect', managed: 'Managed', local: 'Private', personal: 'Personal Free', personal_plus: 'Personal Plus' };
 export function cleanOfficeUrl(v) {
   try { const u = new URL(String(v || 'https://www.co-optech.com/office/')); if (/^https?:$/.test(u.protocol)) return u.href.split(/[?#]/)[0]; } catch { /* fall through */ }
   return 'https://www.co-optech.com/office/';
@@ -101,7 +101,7 @@ export function mountBilling(app, {
   const secretKey = String(env.STRIPE_SECRET_KEY || '').trim();
   const webhookSecret = String(env.STRIPE_WEBHOOK_SECRET || '').trim();
   const prices = { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS, topup: env.STRIPE_PRICE_TOPUP };
-  const oprices = { cloud: env.STRIPE_PRICE_OFFICE_CLOUD, managed: env.STRIPE_PRICE_OFFICE_MANAGED, seat: env.STRIPE_PRICE_OFFICE_SEAT, local: env.STRIPE_PRICE_OFFICE_LOCAL, setup: env.STRIPE_PRICE_OFFICE_LOCAL_SETUP };
+  const oprices = { cloud: env.STRIPE_PRICE_OFFICE_CLOUD, managed: env.STRIPE_PRICE_OFFICE_MANAGED, seat: env.STRIPE_PRICE_OFFICE_SEAT, local: env.STRIPE_PRICE_OFFICE_LOCAL, setup: env.STRIPE_PRICE_OFFICE_LOCAL_SETUP, personal_plus: env.STRIPE_PRICE_PERSONAL_PLUS };
   for (const k of Object.keys(oprices)) oprices[k] = String(oprices[k] || '').trim();
   const officePlanByPrice = Object.fromEntries(OFFICE_PLANS.filter((k) => oprices[k]).map((k) => [oprices[k], k]));
   const officeUrl = cleanOfficeUrl(env.OFFICE_APP_URL);
@@ -114,8 +114,9 @@ export function mountBilling(app, {
   const connectOn = Boolean(oprices.cloud);
   const managedOn = Boolean(oprices.managed && oprices.seat);
   const localOn = Boolean(oprices.local && oprices.setup);
-  const officeOn = Boolean(secretKey && sbBase && sbKey && (connectOn || managedOn || localOn));
-  const offerOn = { cloud: connectOn, managed: managedOn, local: localOn };
+  const plusOn = Boolean(oprices.personal_plus);
+  const officeOn = Boolean(secretKey && sbBase && sbKey && (connectOn || managedOn || localOn || plusOn));
+  const offerOn = { cloud: connectOn, managed: managedOn, local: localOn, personal_plus: plusOn };
 
   // -- small clients
   const timed = async (url, opts, ms = 10000) => {
@@ -260,6 +261,11 @@ export function mountBilling(app, {
         ...(plan === 'local' && live && !prev?.setup_paid_at ? { setup_paid_at: new Date(now()).toISOString() } : {}),
       });
       log(`[stripe] office ${chatId} -> ${plan} (${status})`);
+      // Personal Plus: the extension's plan follows the subscription (back to Personal Free when it ends)
+      if (plan === 'personal_plus' && entitlements?.setPlan) {
+        const r = await entitlements.setPlan(String(chatId), { plan: live ? 'personal_plus' : 'personal', endsAt: null });
+        if (r?.error) log(`[stripe] personal plan update failed for ${chatId}: ${r.error}`);
+      }
       const wasLive = Boolean(prev) && LIVE_STATUSES.includes(prev.status);
       let msg = null;
       if (live && !wasLive) msg = `New office: ${OFFICE_LABEL[plan]}${plan === 'local' ? ' (setup paid, order the device and schedule the install)' : plan === 'managed' ? `, ${Number(seatItem(sub)?.quantity || 0)} people` : ''}`;
@@ -315,6 +321,7 @@ export function mountBilling(app, {
       if (row?.stripe_subscription_id && LIVE_STATUSES.includes(row.status)) return { error: 'already' };
       const people = Math.max(1, Math.min(500, Math.floor(Number(seats) || 1)));
       const items = plan === 'cloud' ? [{ price: oprices.cloud, quantity: 1 }]
+        : plan === 'personal_plus' ? [{ price: oprices.personal_plus, quantity: 1 }]
         : plan === 'managed' ? [{ price: oprices.managed, quantity: 1 }, { price: oprices.seat, quantity: people }]
           : [{ price: oprices.local, quantity: 1 }, { price: oprices.setup, quantity: 1 }];
       const mail = String(email || '').trim();

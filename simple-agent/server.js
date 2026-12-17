@@ -54,6 +54,7 @@ import { mountBilling } from './billing.js';
 import { mountToolRequests } from './toolrequests.js';
 import { mountInquiries } from './inquiries.js';
 import { createPilots, MAX_PEOPLE as PILOT_MAX_PEOPLE } from './pilots.js';
+import { createPersonal, mountPersonal, isPersonalPlan } from './personal.js';
 import { mountToolConn } from './toolconn.js';
 import { parseWhen, parseDuration, deriveTitle, looksLikeBooking, formatWhen, tzAbbrev, clock12, validTz, zonedParts, parseSchedule, describeSchedule, dueAt, nextRuns, localDate, startOfLocalDay, fromLocal, fixBookingTypos } from './when.js';
 import * as agentKit from './agents.js';
@@ -2564,6 +2565,18 @@ const pilots = createPilots({
   inviteOpts: { redirectTo: (() => { try { return `${new URL(SITE_URL).origin}/office/`; } catch { return undefined; } })() }, // same place team invites land
   log: console.log,
 });
+// Personal accounts (personal.js): self-serve sign-up on the website, free trial tasks, daily/monthly limits.
+const personal = createPersonal({
+  supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, store, office, entitlements, vault,
+  inviteOpts: { redirectTo: (() => { try { return `${new URL(SITE_URL).origin}/office/`; } catch { return undefined; } })() },
+  trialTasks: Number(process.env.PERSONAL_TRIAL_TASKS) > 0 ? Number(process.env.PERSONAL_TRIAL_TASKS) : undefined,
+  poolPerMonth: Number(process.env.PERSONAL_TRIAL_POOL) >= 0 && process.env.PERSONAL_TRIAL_POOL ? Number(process.env.PERSONAL_TRIAL_POOL) : undefined,
+  freeDaily: Number(process.env.PERSONAL_DAILY_TASKS) > 0 ? Number(process.env.PERSONAL_DAILY_TASKS) : undefined,
+  plusTasks: Number(process.env.PERSONAL_PLUS_TASKS) > 0 ? Number(process.env.PERSONAL_PLUS_TASKS) : undefined,
+  log: console.log,
+});
+if (process.env.PERSONAL_SIGNUP === 'on') mountPersonal(app, personal);
+console.log(`Personal accounts: ${personal.enabled && process.env.PERSONAL_SIGNUP === 'on' ? 'sign-up ON' : 'sign-up off (set PERSONAL_SIGNUP=on)'}`);
 if (pilots.enabled) {
   const sweep = () => pilots.sweep().catch(() => {});
   setTimeout(sweep, 60_000).unref?.();
@@ -2661,6 +2674,9 @@ const webOps = {
     // an office that chose its own AI (its key, or its local model) plans with that and nothing else: if it fails,
     // Agent says so and stops. It never quietly sends the page to co|op's cloud instead.
     const own = rules && officeAI.enabled ? officeAI.forOffice(tenant.chatId) : null;
+    // a personal account: free trial tasks / daily / monthly limits, checked before any AI call (new requests only)
+    const pcheck = round === 1 && personal.enabled ? personal.check(tenant.chatId, ent?.planKey, { ownAI: Boolean(own) }) : { ok: true };
+    if (!pcheck.ok) return { status: pcheck.status, body: { error: pcheck.error, message: pcheck.message } };
     if (own) {
       const { system, user } = planPrompt(c.snapshot, request, history, round, extra);
       try {
@@ -2706,6 +2722,7 @@ const webOps = {
     }
     logEvent(tenant, { kind: 'action', action: 'agent_page', status: plan.steps.length ? 'proposed' : 'no_steps', detail: `${c.snapshot.host} · ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}` });
     const warn = ent ? await settle(ctx, tenant, 'agent_page', 'action') : null;
+    if (round === 1 && personal.enabled) personal.used(tenant.chatId, ent?.planKey, pcheck);
     const warning = [...ruleNotes, ...plan.mathWarnings, ...(warn ? [warn] : [])].join(' ') || undefined;
     return { body: { say: plan.say, steps: plan.steps, dropped: plan.dropped.length, auto: plan.auto, more: plan.more, round, saw, ...(askEvery ? { askEvery: true } : {}), ...(warning ? { warning } : {}) } };
   },
@@ -2826,6 +2843,11 @@ const webOps = {
   async officePilot(chatId) {
     return pilots.enabled ? pilots.state(chatId) : null;
   },
+  async officePersonal(chatId) {
+    if (!personal.enabled) return null;
+    const ent = await entFor({ chatId });
+    return isPersonalPlan(ent?.planKey) ? personal.usage(chatId, ent.planKey) : null;
+  },
   async officeBilling(member) {
     if (member.role !== 'owner') return { body: { available: false } }; // what the office pays is the owner's business
     try {
@@ -2836,6 +2858,9 @@ const webOps = {
   },
   async officeBillingCheckout(member, b) {
     if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can pick a plan.' } };
+    // personal accounts buy Personal Plus only; offices can't buy it
+    const isPersonal = personal.enabled && await personal.isPersonalAccount(member.chatId);
+    if (isPersonal !== (String(b?.plan || '') === 'personal_plus')) return { status: 400, body: { error: 'unknown_plan', message: isPersonal ? 'Personal accounts can upgrade to Personal Plus. For a team, see the business plans.' : 'That plan is for personal accounts.' } };
     try {
       const r = await billing.office.checkout(member.chatId, { plan: String(b?.plan || ''), email: member.email, seats: (await office.activeCount(member.chatId)) || 1 });
       if (r.error === 'off') return { status: 404, body: { error: 'off', message: 'Plans aren’t set up yet. Email us and we’ll get you started.' } };
@@ -2848,6 +2873,8 @@ const webOps = {
   // Managed: inviting someone adds a person to the bill once they join, so the owner says yes first.
   // Returns null to let the invite go ahead, or an answer that asks the dashboard to confirm.
   async officeSeatGate(member, b) {
+    // personal accounts are for one person
+    if (personal.enabled && await personal.isPersonalAccount(member.chatId)) return { status: 409, body: { error: 'personal_one', message: 'Personal accounts are for one person. For a team, see the business plans on the Pricing page.' } };
     // free pilot: up to PILOT_MAX_PEOPLE people (joined or invited), nobody new once it has ended, and no cost question
     if (member.role === 'owner' && pilots.enabled) {
       let p = null;
