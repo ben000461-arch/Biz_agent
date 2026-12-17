@@ -81,6 +81,7 @@ export function alertText(row) {
   if (row.team_size) lines.push(`Team: ${TEAM_SIZES[row.team_size]}`);
   if (row.link) lines.push(`Link: ${inert(row.link.replace(/^https:\/\//, ''))}`);
   if (row.message) lines.push('', inert(row.message.slice(0, 600)));
+  if (row.kind === 'pilot') lines.push('', `Approve: /pilot_approve_${row.id}`, `Deny: /pilot_deny_${row.id}`);
   return lines.join('\n');
 }
 

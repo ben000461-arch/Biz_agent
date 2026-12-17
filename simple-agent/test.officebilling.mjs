@@ -203,6 +203,23 @@ ok(cleanOfficeUrl('javascript:alert(1)') === 'https://www.co-optech.com/office/'
   } finally { server.close(); }
 }
 
+// ---- free pilots: a trialing Managed row with no Stripe subscription
+{
+  const w = world();
+  w.db.office_billing.set('777', { chat_id: '777', status: 'trialing', plan: 'managed', stripe_subscription_id: null, current_period_end: new Date(Date.now() + 5 * 864e5).toISOString() });
+  let st = await w.b.office.status('777');
+  ok(st.plan === 'managed' && st.pilot && st.pilot.daysLeft === 5 && st.pilot.ended === false, 'running pilot: Managed, 5 days left');
+  ok((await w.b.office.planOf('777')) === 'managed', 'running pilot counts as Managed');
+  const c = await w.b.office.checkout('777', { plan: 'managed', email: 'o@x.test', seats: 2 });
+  ok(Boolean(c.url), 'a pilot office can buy a plan');
+  w.db.office_billing.get('777').current_period_end = new Date(Date.now() - 1000).toISOString();
+  st = await w.b.office.status('777');
+  ok(st.plan === null && st.pilot.ended === true, 'ended pilot: no plan, says ended');
+  ok((await w.b.office.planOf('777')) === null, 'ended pilot is not a plan');
+  w.db.office_billing.set('778', { chat_id: '778', status: 'trialing', plan: 'managed', stripe_subscription_id: 'sub_real', current_period_end: new Date(Date.now() - 1000).toISOString() });
+  ok((await w.b.office.status('778')).pilot === null, 'a real Stripe trial is not a pilot');
+}
+
 // ---- nothing sensitive in the code paths
 {
   const src = (await import('node:fs')).readFileSync(new URL('./billing.js', import.meta.url), 'utf8');

@@ -486,5 +486,5 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     return { ok: true, name: nm };
   }
 
-  return { enabled, member, forget, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, company, setCompany, setAccent, setLogo, removeLogo, logo, requestDelete, profileText, ACCENTS, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
+  return { enabled, member, forget, sendInvite, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, company, setCompany, setAccent, setLogo, removeLogo, logo, requestDelete, profileText, ACCENTS, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
 }

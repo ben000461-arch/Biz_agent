@@ -47,6 +47,9 @@ const t = alertText({ id: 7, kind: 'apply', role: 'sales', name: '/start Ana', e
 check('slashes cannot become commands', !/\/(start|admin)/.test(t) && t.includes('∕start'));
 check('says what it is', t.startsWith('🙋 New team application #7') && t.includes('Sales and outreach'));
 
+const pt = alertText({ id: 12, kind: 'pilot', name: 'Dana', email: 'd@cpa.com', firm: 'Smith CPA', team_size: '6-15' });
+check('pilot note has approve and deny commands', pt.includes('/pilot_approve_12') && pt.includes('/pilot_deny_12') && pt.includes('Office: Smith CPA') && pt.includes('6 to 15 people'));
+
 console.log('[route]');
 const s = await start();
 const port = s.address().port;

@@ -179,7 +179,13 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     // only an owner whose business also signed up for Agent gets the link over to the Agent dashboard
     const hasAgent = req.member.role === 'owner' ? await office.hasAgent(req.member.chatId) : false;
     const pending = req.member.role === 'owner' && knowledge?.enabled ? await knowledge.pendingCount(req.member.chatId) : 0;
-    return { body: { business: b || { name: 'Your office', accent: null }, role: req.member.role, email: req.member.email, name: req.member.name, hasAgent, pending } };
+    // a free pilot: everyone sees the days left (or that it ended); null when the office isn't on one
+    let pilot = null;
+    if (ops.officePilot) { try { pilot = await ops.officePilot(req.member.chatId); } catch { pilot = null; } }
+    // a personal account (personal.js): which plan, and the tasks left. null for offices.
+    let personal = null;
+    if (ops.officePersonal) { try { personal = await ops.officePersonal(req.member.chatId); } catch { personal = null; } }
+    return { body: { business: b || { name: 'Your office', accent: null }, role: req.member.role, email: req.member.email, name: req.member.name, hasAgent, pending, pilot: pilot && !pilot.error ? pilot : null, personal } };
   }));
   router.post('/office/me/name', cors, limitIp, json, whoOffice, run(async (req) => {
     const r = await office.rename(req.member, req.body?.name);
