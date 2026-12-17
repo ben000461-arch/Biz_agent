@@ -12,6 +12,13 @@ function fakeDb() {
     const u = new URL(url); const table = u.pathname.replace('/rest/v1/', ''); const method = opts.method || 'GET';
     if (db.fail === table) return new Response('{}', { status: 500 });
     const rows = db.tables[table] || (db.tables[table] = []);
+    if (table === 'inquiries' && method === 'GET') { const id = Number((u.search.match(/id=eq\.(\d+)/) || [])[1]); return Response.json(rows.filter((r) => r.id === id)); }
+    if (table === 'inquiries' && method === 'PATCH') {
+      const id = Number((u.search.match(/id=eq\.(\d+)/) || [])[1]); const body = JSON.parse(opts.body);
+      const hit = rows.filter((r) => r.id === id && (!/chat_id=is\.null/.test(u.search) || !r.chat_id) && (!/status=eq\.new/.test(u.search) || r.status === 'new'));
+      for (const r of hit) Object.assign(r, body);
+      return Response.json(hit);
+    }
     if (method === 'GET') {
       const email = decodeURIComponent((u.search.match(/email=eq\.([^&]+)/) || [])[1] || '');
       return Response.json(rows.filter((r) => (!email || r.email === email) && r.status !== 'removed'));
@@ -115,6 +122,25 @@ ok(PLANS.personal_plus && PLANS.personal_plus.priceUsd === 15, 'personal plus pl
   ok((await post({ email: 'b@example.com', agree: true })).status === 200, 'second sign-up ok');
   ok((await post({ email: 'c@example.com', agree: true })).status === 429, 'per-address limit');
   srv.close();
+}
+
+// ---- owner approval from a website request
+{
+  const { validate, alertText } = await import('./inquiries.js');
+  const v = validate({ kind: 'personal', name: 'Maria Lopez', email: 'maria@example.com', message: 'emails' });
+  ok(!v.error && v.value.kind === 'personal', 'inquiry kind personal validates');
+  ok(/personal_approve_7/.test(alertText({ ...v.value, id: 7 })), 'owner note has the approve command');
+  const { p, db, invites, plans } = make();
+  db.tables.inquiries = [{ id: 7, kind: 'personal', name: 'Maria Lopez', email: 'maria@example.com', status: 'new', chat_id: null }, { id: 8, kind: 'personal', name: 'Spam', email: 's@example.com', status: 'new', chat_id: null }];
+  const reply = await p.adminCommand('/personal_approve_7');
+  ok(/Personal account made/.test(reply) && /Sign-in email sent/.test(reply), 'approve reply');
+  const req = db.tables.inquiries[0];
+  ok(req.status === 'replied' && /^7\d{15}$/.test(req.chat_id), 'request marked done with the account');
+  ok(plans[req.chat_id] === 'personal' && invites.includes('maria@example.com'), 'account on Personal Free, email sent');
+  ok(/already approved/.test(await p.adminCommand('/personal_approve_7')), 'approve twice');
+  ok(/No personal request/.test(await p.adminCommand('/personal_approve_99')), 'unknown request');
+  ok(/closed/.test(await p.adminCommand('/personal_deny_8')) && db.tables.inquiries[1].status === 'closed', 'deny');
+  ok((await p.adminCommand('/pilot_approve_7')) === null, 'not a personal command');
 }
 
 console.log(`personal: ${pass} passed, ${fail} failed`);

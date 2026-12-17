@@ -2333,6 +2333,12 @@ async function handleMessageInner(message) {
     if (reply) return sendTelegramMessage(chatId, reply);
   }
 
+  // Owner-only personal account commands (/personal_approve_N, /personal_deny_N)
+  if (isAdmin && /^\/personal_/i.test(text) && typeof personal !== 'undefined') {
+    const reply = await personal.adminCommand(text);
+    if (reply) return sendTelegramMessage(chatId, reply);
+  }
+
   // Owner-only tool request commands (/tool_requests, /tool_approve_N, /tool_deny_N, /tool_ready_N)
   if (isAdmin && /^\/tool_/i.test(text) && typeof toolReq !== 'undefined') {
     const reply = await toolReq.adminCommand(text, fromId);

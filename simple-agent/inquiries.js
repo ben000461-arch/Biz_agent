@@ -14,7 +14,7 @@
 //   * Not configured (no Supabase settings)? 501, and the page tells people to email instead.
 import express from 'express';
 
-export const KINDS = ['apply', 'invest', 'pilot'];
+export const KINDS = ['apply', 'invest', 'pilot', 'personal'];
 export const ROLES = { sales: 'Sales and outreach', marketing: 'Marketing and content', setup: 'Setup and support', advisor: 'Advisor' };
 export const AMOUNTS = { 'under-25k': 'Under $25K', '25k-100k': '$25K to $100K', '100k-plus': '$100K or more', unsure: 'Not sure yet' };
 export const TEAM_SIZES = { '1-5': '1 to 5 people', '6-15': '6 to 15 people', '16-50': '16 to 50 people', '50-plus': 'More than 50' };
@@ -59,6 +59,8 @@ export function validate(body) {
     if (!ROLES[body?.role]) return { error: 'Pick the role you are applying for.' };
     value.role = body.role;
     if (message.length < 10) return { error: 'Tell us a little about yourself (a sentence or two).' };
+  } else if (kind === 'personal') {
+    // a free personal account (personal.js): just who they are; the owner approves it in Telegram
   } else if (kind === 'invest') {
     value.firm = clean(body?.firm, 100) || null;
     value.amount = AMOUNTS[body?.amount] ? body.amount : 'unsure';
@@ -70,7 +72,7 @@ export function validate(body) {
   return { value };
 }
 
-const TITLE = { apply: '🙋 New team application', invest: '💰 New investor interest', pilot: '🏢 New free-pilot request' };
+const TITLE = { apply: '🙋 New team application', invest: '💰 New investor interest', pilot: '🏢 New free-pilot request', personal: '👤 New personal account request' };
 
 export function alertText(row) {
   const lines = [`${TITLE[row.kind]} #${row.id}`];
@@ -82,6 +84,7 @@ export function alertText(row) {
   if (row.link) lines.push(`Link: ${inert(row.link.replace(/^https:\/\//, ''))}`);
   if (row.message) lines.push('', inert(row.message.slice(0, 600)));
   if (row.kind === 'pilot') lines.push('', `Approve: /pilot_approve_${row.id}`, `Deny: /pilot_deny_${row.id}`);
+  if (row.kind === 'personal') lines.push('', `Approve: /personal_approve_${row.id}`, `Deny: /personal_deny_${row.id}`);
   return lines.join('\n');
 }
 

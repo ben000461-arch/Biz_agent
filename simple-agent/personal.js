@@ -8,8 +8,12 @@
 //   personal_plus  Personal Plus ($15). co|op's AI included up to PLUS_TASKS tasks a month. With their own key,
 //                  no daily limit (the normal per-minute limit still applies).
 //
-// Sign-up (POST /web/personal/signup {email, name?}) makes the account straight away and emails a
-// "set your password" link. Opening that link is what proves the email is theirs; until then nobody can sign in.
+// How people get an account (the default): the website's sign-up dialog, Personal tab, sends a request
+// (inquiries.js, kind 'personal'). The owner gets a Telegram note and approves it: /personal_approve_<id> makes the
+// account and emails a "set your password" link. /personal_deny_<id> closes it.
+//
+// Optional self-serve sign-up (POST /web/personal/signup {email, name?}, only with PERSONAL_SIGNUP=on) makes the
+// account straight away and emails a "set your password" link. Opening that link is what proves the email is theirs; until then nobody can sign in.
 // The answer is the same whether or not the email already has an account, so the form can't be used to find out
 // who uses co|op.
 //
@@ -104,18 +108,8 @@ export function createPersonal({
   }
 
   // ---- sign-up -----------------------------------------------------------------------------------------
-  async function signup({ email, name = '' } = {}) {
-    if (!enabled) return { error: 'off' };
-    const e = cleanEmail(email);
-    if (!e) return { error: 'invalid', message: 'That email doesn’t look right.' };
-    const who = clean(name, 80);
-    const taken = await rest(`office_members?email=eq.${encodeURIComponent(e)}&status=neq.removed&select=chat_id&limit=1`);
-    if (!taken.ok) return { error: 'unavailable' };
-    if (taken.rows[0]) {
-      // already has an account: send them a fresh sign-in link and answer exactly as for a new account
-      if (typeof office.sendInvite === 'function') await office.sendInvite(e, inviteOpts).catch(() => null);
-      return { ok: true };
-    }
+  // Make the account: an office of one, owner invited, Personal Free. -> { ok, chatId, emailed } | { error }
+  async function createAccount(e, who) {
     const chatId = newOfficeId((x) => Boolean(store.get(x)));
     const label = who ? `${who}’s workspace`.slice(0, 80) : 'My workspace';
     const undo = async () => {
@@ -137,13 +131,80 @@ export function createPersonal({
       store.ensure(chatId, { name: label, source: 'personal' });
     } catch (err) {
       await undo();
-      log(`[personal] sign-up failed at ${err.message}`);
-      if (err.message === 'taken') return { ok: true }; // lost a race with another sign-up for the same email
-      return { error: 'unavailable' };
+      log(`[personal] account create failed at ${err.message}`);
+      return { error: err.message === 'taken' ? 'taken' : 'unavailable' };
     }
     const sent = typeof office.sendInvite === 'function' ? await office.sendInvite(e, { ...inviteOpts, office: label }) : { sent: false };
     log(`[personal] account ${chatId} created${sent?.sent ? '' : ' (email not sent)'}`);
     return { ok: true, chatId, emailed: Boolean(sent?.sent) };
+  }
+  const emailTaken = async (e) => {
+    const r = await rest(`office_members?email=eq.${encodeURIComponent(e)}&status=neq.removed&select=chat_id&limit=1`);
+    return r.ok ? (r.rows[0]?.chat_id || null) : { error: 'unavailable' };
+  };
+
+  // Self-serve (PERSONAL_SIGNUP=on only). Same answer whether or not the email already has an account.
+  async function signup({ email, name = '' } = {}) {
+    if (!enabled) return { error: 'off' };
+    const e = cleanEmail(email);
+    if (!e) return { error: 'invalid', message: 'That email doesn’t look right.' };
+    const taken = await emailTaken(e);
+    if (taken?.error) return taken;
+    if (taken) {
+      // already has an account: send them a fresh sign-in link and answer exactly as for a new account
+      if (typeof office.sendInvite === 'function') await office.sendInvite(e, inviteOpts).catch(() => null);
+      return { ok: true };
+    }
+    const r = await createAccount(e, clean(name, 80));
+    return r.error === 'taken' ? { ok: true } : r; // lost a race with another sign-up for the same email
+  }
+
+  // ---- owner approval (the default way in) -----------------------------------------------------------------
+  async function approve(id) {
+    if (!enabled) return { error: 'off' };
+    const q = await rest(`inquiries?id=eq.${Number(id)}&kind=eq.personal&select=id,name,email,status,chat_id&limit=1`);
+    if (!q.ok) return { error: 'unavailable' };
+    const req = q.rows[0];
+    if (!req) return { error: 'not_found' };
+    if (req.chat_id) return { error: 'done', chatId: req.chat_id };
+    const e = cleanEmail(req.email);
+    if (!e) return { error: 'unavailable' };
+    const taken = await emailTaken(e);
+    if (taken?.error) return taken;
+    if (taken) return { error: 'taken', chatId: taken };
+    const r = await createAccount(e, clean(req.name, 80));
+    if (r.error) return r;
+    await rest(`inquiries?id=eq.${Number(id)}`, { method: 'PATCH', body: { status: 'replied', chat_id: r.chatId }, prefer: 'return=minimal' });
+    return { ok: true, chatId: r.chatId, name: req.name, email: e, invited: r.emailed };
+  }
+  async function deny(id) {
+    if (!enabled) return { error: 'off' };
+    const r = await rest(`inquiries?id=eq.${Number(id)}&kind=eq.personal&chat_id=is.null&status=eq.new`, { method: 'PATCH', body: { status: 'closed' }, prefer: 'return=representation' });
+    if (!r.ok) return { error: 'unavailable' };
+    return r.rows[0] ? { ok: true, name: r.rows[0].name } : { error: 'not_found' };
+  }
+  // Owner commands in Telegram: /personal_approve_<id>, /personal_deny_<id>. null = not a personal command.
+  async function adminCommand(text) {
+    const t = String(text || '').trim();
+    const show = (s) => String(s ?? '').replace(/[/\\]/g, '∕');
+    let m;
+    if ((m = /^\/personal_approve_(\d{1,12})(@\w+)?$/i.exec(t))) {
+      const r = await approve(m[1]);
+      if (r.error === 'off') return 'Personal accounts are off (Supabase and the Office dashboard need to be set up).';
+      if (r.error === 'not_found') return `No personal request #${m[1]}.`;
+      if (r.error === 'done') return `Request #${m[1]} was already approved (account ${r.chatId}).`;
+      if (r.error === 'taken') return `That email already has an account (${r.chatId}). Nothing was created.`;
+      if (r.error) return 'Couldn’t make the account right now. Nothing was created. Try again in a minute.';
+      return [`✅ Personal account made: ${show(r.name)} (account ${r.chatId}), on Personal Free`,
+        r.invited ? `Sign-in email sent to ${show(r.email)}.` : `⚠️ The sign-in email didn’t send. They can use "Forgot password" on the sign-in page with ${show(r.email)}.`].join('\n');
+    }
+    if ((m = /^\/personal_deny_(\d{1,12})(@\w+)?$/i.exec(t))) {
+      const r = await deny(m[1]);
+      if (r.error === 'not_found') return `No open personal request #${m[1]}.`;
+      if (r.error) return 'Couldn’t update that request right now.';
+      return `Request #${m[1]} (${show(r.name)}) closed. No email was sent to them.`;
+    }
+    return null;
   }
 
   // Personal accounts are for one person: no invites.
@@ -151,7 +212,7 @@ export function createPersonal({
     try { const ent = await entitlements.get({ chatId: String(chatId) }); return isPersonalPlan(ent?.planKey); } catch { return false; }
   };
 
-  return { enabled, check, used, usage, signup, isPersonalAccount, limits: { trialTasks, poolPerMonth, freeDaily, plusTasks, signupsPerDay, signupsPerIpHour } };
+  return { enabled, check, used, usage, signup, approve, deny, adminCommand, isPersonalAccount, limits: { trialTasks, poolPerMonth, freeDaily, plusTasks, signupsPerDay, signupsPerIpHour } };
 }
 
 // POST /web/personal/signup from the website. Same origin rules and bot field as /web/inquiry.
