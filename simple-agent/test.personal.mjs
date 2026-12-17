@@ -44,44 +44,49 @@ function make(extra = {}) {
 ok(PLANS.personal && PLANS.personal.priceUsd === 0, 'personal plan');
 ok(PLANS.personal_plus && PLANS.personal_plus.priceUsd === 15, 'personal plus plan');
 
-// ---- trial tasks on co|op's AI
+// ---- questions are free, page tasks use the trial
 {
   const { p } = make();
-  ok(p.enabled, 'enabled');
-  ok(p.check('7001', 'trial').ok, 'non-personal plans untouched');
-  for (let i = 0; i < TRIAL_TASKS; i++) { const c = p.check('7001', 'personal'); ok(c.ok && c.usesTrial, `trial task ${i + 1}`); p.used('7001', 'personal', c); }
-  const c = p.check('7001', 'personal');
-  ok(!c.ok && c.error === 'trial_used' && c.status === 402, 'trial ends after TRIAL_TASKS');
-  ok(p.check('7001', 'personal', { ownAI: true }).ok, 'own key still works after the trial');
+  ok(p.check('7001', 'trial').ok && p.settle('7001', 'trial', { steps: 3 }).ok, 'non-personal plans untouched');
+  for (let i = 0; i < 15; i++) ok(p.settle('7001', 'personal', { steps: 0 }).ok, 'question is free');
+  ok(p.usage('7001', 'personal').trialLeft === TRIAL_TASKS, 'questions use no trial tasks');
+  for (let i = 0; i < TRIAL_TASKS; i++) ok(p.settle('7001', 'personal', { steps: 2 }).ok, `trial task ${i + 1}`);
+  const s = p.settle('7001', 'personal', { steps: 1 });
+  ok(!s.ok && s.error === 'trial_used' && /Questions are still free/.test(s.message), 'trial ends after TRIAL_TASKS');
+  ok(p.settle('7001', 'personal', { steps: 0 }).ok, 'questions still fine after the trial');
+  ok(p.settle('7001', 'personal', { ownAI: true, steps: 2 }).ok, 'own key: page tasks work after the trial');
   ok(p.usage('7001', 'personal').trialLeft === 0, 'usage shows 0 left');
 }
-// ---- daily limit on Personal Free, also with their own key
+// ---- daily caps
 {
-  const { p } = make();
-  for (let i = 0; i < FREE_DAILY_TASKS; i++) p.used('7002', 'personal', { ok: true });
-  const c = p.check('7002', 'personal', { ownAI: true });
-  ok(!c.ok && c.error === 'daily_tasks' && c.status === 429, 'daily limit with own key on Free');
+  const { p } = make({ questionsDaily: 5 });
+  for (let i = 0; i < 5; i++) { ok(p.check('7002', 'personal').ok, 'under question cap'); p.settle('7002', 'personal', { steps: 0 }); }
+  const c = p.check('7002', 'personal');
+  ok(!c.ok && c.error === 'daily_questions' && c.status === 429, 'daily cap on co|op AI');
+  ok(p.check('7002', 'personal', { ownAI: true }).ok, 'own key: no question cap');
+  for (let i = 0; i < FREE_DAILY_TASKS; i++) p.settle('7002', 'personal', { ownAI: true, steps: 1 });
+  ok(p.settle('7002', 'personal', { ownAI: true, steps: 1 }).error === 'daily_tasks', 'Free + own key: daily page-task limit');
+  ok(p.settle('7002', 'personal', { ownAI: true, steps: 0 }).ok, 'Free + own key: questions unlimited');
   t += 864e5; // next day
-  ok(p.check('7002', 'personal', { ownAI: true }).ok, 'daily limit resets the next day');
+  ok(p.check('7002', 'personal').ok && p.settle('7002', 'personal', { ownAI: true, steps: 1 }).ok, 'daily limits reset the next day');
 }
 // ---- the shared monthly pool
 {
   const { p } = make({ poolPerMonth: 3 });
-  for (const id of ['7101', '7102', '7103']) { const c = p.check(id, 'personal'); p.used(id, 'personal', c); }
-  const c = p.check('7104', 'personal');
-  ok(!c.ok && c.error === 'trial_full', 'pool full stops new trial tasks');
-  ok(p.check('7104', 'personal', { ownAI: true }).ok, 'pool full: own key still fine');
+  for (const id of ['7101', '7102', '7103']) p.settle(id, 'personal', { steps: 1 });
+  ok(p.settle('7104', 'personal', { steps: 1 }).error === 'trial_full', 'pool full stops new trial tasks');
+  ok(p.settle('7104', 'personal', { steps: 0 }).ok, 'pool full: questions fine');
   t = Date.parse('2027-02-01T00:00:01Z');
-  ok(p.check('7104', 'personal').ok, 'pool resets next month');
+  ok(p.settle('7104', 'personal', { steps: 1 }).ok, 'pool resets next month');
 }
 // ---- Personal Plus
 {
   const { p } = make({ plusTasks: 2 });
-  for (let i = 0; i < 2; i++) { const c = p.check('7201', 'personal_plus'); ok(c.ok && c.usesPlus, 'plus task'); p.used('7201', 'personal_plus', c); }
-  const c = p.check('7201', 'personal_plus');
-  ok(!c.ok && c.error === 'plus_used', 'plus allowance used');
-  for (let i = 0; i < 50; i++) p.used('7201', 'personal_plus', { ok: true });
-  ok(p.check('7201', 'personal_plus', { ownAI: true }).ok, 'plus + own key: no daily limit');
+  for (let i = 0; i < 2; i++) ok(p.settle('7201', 'personal_plus', { steps: 1 }).ok, 'plus task');
+  ok(p.settle('7201', 'personal_plus', { steps: 1 }).error === 'plus_used', 'plus allowance used');
+  ok(p.settle('7201', 'personal_plus', { steps: 0 }).ok, 'plus: questions free');
+  for (let i = 0; i < 50; i++) p.settle('7201', 'personal_plus', { ownAI: true, steps: 1 });
+  ok(p.settle('7201', 'personal_plus', { ownAI: true, steps: 1 }).ok, 'plus + own key: no limit');
   ok(p.usage('7201', 'personal_plus').monthTasks === 2, 'plus usage');
 }
 // ---- sign-up

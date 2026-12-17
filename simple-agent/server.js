@@ -2578,6 +2578,7 @@ const personal = createPersonal({
   trialTasks: Number(process.env.PERSONAL_TRIAL_TASKS) > 0 ? Number(process.env.PERSONAL_TRIAL_TASKS) : undefined,
   poolPerMonth: Number(process.env.PERSONAL_TRIAL_POOL) >= 0 && process.env.PERSONAL_TRIAL_POOL ? Number(process.env.PERSONAL_TRIAL_POOL) : undefined,
   freeDaily: Number(process.env.PERSONAL_DAILY_TASKS) > 0 ? Number(process.env.PERSONAL_DAILY_TASKS) : undefined,
+  questionsDaily: Number(process.env.PERSONAL_DAILY_QUESTIONS) > 0 ? Number(process.env.PERSONAL_DAILY_QUESTIONS) : undefined,
   plusTasks: Number(process.env.PERSONAL_PLUS_TASKS) > 0 ? Number(process.env.PERSONAL_PLUS_TASKS) : undefined,
   log: console.log,
 });
@@ -2728,7 +2729,12 @@ const webOps = {
     }
     logEvent(tenant, { kind: 'action', action: 'agent_page', status: plan.steps.length ? 'proposed' : 'no_steps', detail: `${c.snapshot.host} · ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}` });
     const warn = ent ? await settle(ctx, tenant, 'agent_page', 'action') : null;
-    if (round === 1 && personal.enabled) personal.used(tenant.chatId, ent?.planKey, pcheck);
+    // a personal account: questions are free; page tasks count (free trial / daily / monthly). Over a limit, the
+    // answer still comes back but the steps don't.
+    if (round === 1 && personal.enabled) {
+      const ps = personal.settle(tenant.chatId, ent?.planKey, { ownAI: Boolean(own), steps: plan.steps.length });
+      if (!ps.ok) { plan.say = ps.message; plan.steps = []; plan.more = false; }
+    }
     const warning = [...ruleNotes, ...plan.mathWarnings, ...(warn ? [warn] : [])].join(' ') || undefined;
     return { body: { say: plan.say, steps: plan.steps, dropped: plan.dropped.length, auto: plan.auto, more: plan.more, round, saw, ...(askEvery ? { askEvery: true } : {}), ...(warning ? { warning } : {}) } };
   },

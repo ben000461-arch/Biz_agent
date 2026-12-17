@@ -3,10 +3,10 @@
 // A personal account is an office of one under the hood, so the extension, the dashboard, the AI choice
 // (officeai.js) and the activity list all work unchanged. What's different:
 //
-//   personal       Personal Free. Their own AI key (or a free/local AI). TRIAL_TASKS tasks on co|op's AI to try
-//                  it first, then co|op's AI stops for them. A daily task limit either way.
-//   personal_plus  Personal Plus ($15). co|op's AI included up to PLUS_TASKS tasks a month. With their own key,
-//                  no daily limit (the normal per-minute limit still applies).
+//   personal       Personal Free. Questions are free. Page tasks (clicking, typing): TRIAL_TASKS on co|op's AI to
+//                  try it, then they add their own AI key; with their own key, FREE_DAILY_TASKS page tasks a day.
+//   personal_plus  Personal Plus ($15). co|op's AI included up to PLUS_TASKS page tasks a month. With their own key,
+//                  no limit (the normal per-minute limit still applies).
 //
 // How people get an account (the default): the website's sign-up dialog, Personal tab, sends a request
 // (inquiries.js, kind 'personal'). The owner gets a Telegram note and approves it: /personal_approve_<id> makes the
@@ -22,14 +22,16 @@
 //   * POOL_PER_MONTH free tasks for ALL free accounts together each calendar month. When it's used up, new trial
 //     tasks wait until next month (their own key still works).
 //   * SIGNUPS_PER_DAY new personal accounts a day, and SIGNUPS_PER_IP_HOUR per visitor address an hour.
-// A "task" is a new request (round 1). Follow-up rounds of the same request are free.
+// A "task" is a new request (round 1) where Agent works on the page (clicks, types, moves). Questions it only
+// answers are free. Follow-up rounds of the same request are free.
 import express from 'express';
 import { newOfficeId } from './pilots.js';
 import { clean, cleanEmail } from './inquiries.js';
 
 export const PERSONAL_PLANS = ['personal', 'personal_plus'];
 export const TRIAL_TASKS = 10;
-export const FREE_DAILY_TASKS = 20;
+export const FREE_DAILY_TASKS = 20;    // page tasks a day on Personal Free with their own AI
+export const QUESTIONS_DAILY = 50;     // requests a day on co|op's AI (questions are free, this only stops runaway use)
 export const PLUS_TASKS = 300; // PLACEHOLDER until the API cost per task is measured
 export const POOL_PER_MONTH = 300;
 export const SIGNUPS_PER_DAY = 100;
@@ -44,7 +46,7 @@ const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
 export function createPersonal({
   supabaseUrl, supabaseKey, store, office, entitlements, vault,
   inviteOpts = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = () => {},
-  trialTasks = TRIAL_TASKS, poolPerMonth = POOL_PER_MONTH, freeDaily = FREE_DAILY_TASKS, plusTasks = PLUS_TASKS,
+  trialTasks = TRIAL_TASKS, poolPerMonth = POOL_PER_MONTH, freeDaily = FREE_DAILY_TASKS, plusTasks = PLUS_TASKS, questionsDaily = QUESTIONS_DAILY,
   signupsPerDay = SIGNUPS_PER_DAY, signupsPerIpHour = SIGNUPS_PER_IP_HOUR,
 } = {}) {
   const base = String(supabaseUrl || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
@@ -68,43 +70,50 @@ export function createPersonal({
   const plusSlot = () => `personal_plus:${monthKey(now())}`;
   const daySlot = () => `personal_day:${dayKey(now())}`;
 
-  // What a personal account may do for one new request, before any AI call.
-  //   planKey: the entitlement's plan; ownAI: true when they use their own key / local model.
-  // -> { ok: true, usesTrial, usesPlus } | { ok: false, status, error, message }
+  // Two kinds of request:
+  //   a QUESTION: Agent only answers (no steps on the page). Free. On co|op's AI there's a daily cap
+  //     (questionsDaily) so one account can't use up the shared AI limits. With their own AI, no cap.
+  //   a TASK: Agent clicks, types or moves through pages (the plan has steps). This is what the free trial counts.
+  // Whether it's a task is only known after the AI answers, so: check() runs before the AI call and only stops
+  // what's certainly over a limit; settle() runs after, counts it, and says whether the steps may go ahead.
+  //   planKey: the entitlement's plan; ownAI: true when they use their own key / AI.
+  const qSlot = () => `personal_q:${dayKey(now())}`;
   function check(chatId, planKey, { ownAI = false } = {}) {
-    if (!isPersonalPlan(planKey)) return { ok: true };
-    const id = String(chatId);
-    if (planKey === 'personal' || !ownAI) {
-      const today = readCount(id, daySlot());
-      if (planKey === 'personal' && today >= freeDaily) return { ok: false, status: 429, error: 'daily_tasks', message: `You’ve used today’s ${freeDaily} tasks on Personal Free. They reset tomorrow, or upgrade to Personal Plus for no daily limit with your own key.` };
-    }
-    if (ownAI) return { ok: true };
-    if (planKey === 'personal_plus') {
-      if (readCount(id, plusSlot()) >= plusTasks) return { ok: false, status: 402, error: 'plus_used', message: `You’ve used this month’s ${plusTasks} included tasks. They reset next month, or add your own AI key on your dashboard to keep going now.` };
-      return { ok: true, usesPlus: true };
-    }
-    // Personal Free on co|op's AI: the free trial tasks
-    if (readCount(id, 'personal_trial') >= trialTasks) return { ok: false, status: 402, error: 'trial_used', message: `You’ve used your ${trialTasks} free tasks. To keep going, add your own AI key on your dashboard (AI page), or upgrade to Personal Plus.` };
-    if (readCount(SERVER, poolSlot()) >= poolPerMonth) return { ok: false, status: 402, error: 'trial_full', message: 'Free trial tasks are full for this month. You can still use your own AI key (add it on your dashboard), or upgrade to Personal Plus.' };
-    return { ok: true, usesTrial: true };
+    if (!isPersonalPlan(planKey) || ownAI) return { ok: true };
+    if (readCount(String(chatId), qSlot()) >= questionsDaily) return { ok: false, status: 429, error: 'daily_questions', message: `You’ve reached today’s ${questionsDaily} requests on co|op’s AI. They reset tomorrow, or add your own AI key on your dashboard (Rules page) to keep going.` };
+    return { ok: true };
   }
-
-  // After a request was planned (it cost an AI call): count it.
-  function used(chatId, planKey, c = {}) {
-    if (!isPersonalPlan(planKey) || !vault) return;
+  // After the AI answered. steps: how many page steps the plan has. -> { ok: true } | { ok: false, message }
+  // (not ok = answer the question but don't run the steps)
+  function settle(chatId, planKey, { ownAI = false, steps = 0 } = {}) {
+    if (!isPersonalPlan(planKey) || !vault) return { ok: true };
     const id = String(chatId);
-    writeCount(id, daySlot(), readCount(id, daySlot()) + 1);
-    if (c.usesTrial) { writeCount(id, 'personal_trial', readCount(id, 'personal_trial') + 1); writeCount(SERVER, poolSlot(), readCount(SERVER, poolSlot()) + 1); }
-    if (c.usesPlus) writeCount(id, plusSlot(), readCount(id, plusSlot()) + 1);
+    const bump = (who, slot) => writeCount(who, slot, readCount(who, slot) + 1);
+    if (!ownAI) bump(id, qSlot()); // every request on co|op's AI counts toward the daily cap
+    if (!steps) return { ok: true }; // a question: free
+    if (ownAI) {
+      if (planKey === 'personal_plus') return { ok: true };
+      if (readCount(id, daySlot()) >= freeDaily) return { ok: false, error: 'daily_tasks', message: `You’ve used today’s ${freeDaily} page tasks on Personal Free. They reset tomorrow, or upgrade to Personal Plus for no daily limit with your own key. Questions are still free.` };
+      bump(id, daySlot()); return { ok: true };
+    }
+    if (planKey === 'personal_plus') {
+      if (readCount(id, plusSlot()) >= plusTasks) return { ok: false, error: 'plus_used', message: `You’ve used this month’s ${plusTasks} included tasks. They reset next month, or add your own AI key on your dashboard to keep going now. Questions are still free.` };
+      bump(id, plusSlot()); return { ok: true };
+    }
+    if (readCount(id, 'personal_trial') >= trialTasks) return { ok: false, error: 'trial_used', message: `That needs me to click or type on the page, and your ${trialTasks} free tasks are used. Add your own AI key on your dashboard (Rules page), or upgrade to Personal Plus. Questions are still free.` };
+    if (readCount(SERVER, poolSlot()) >= poolPerMonth) return { ok: false, error: 'trial_full', message: 'That needs me to click or type on the page, and free trial tasks are full for this month. You can add your own AI key on your dashboard, or upgrade to Personal Plus. Questions are still free.' };
+    bump(id, 'personal_trial'); bump(SERVER, poolSlot());
+    return { ok: true };
   }
 
   // For the dashboard: what's left.
   function usage(chatId, planKey) {
     if (!isPersonalPlan(planKey)) return null;
     const id = String(chatId);
+    const q = { questionsToday: readCount(id, qSlot()), questionsDaily };
     return planKey === 'personal'
-      ? { plan: 'personal', label: 'Personal Free', trialLeft: Math.max(0, trialTasks - readCount(id, 'personal_trial')), trialTasks, todayUsed: readCount(id, daySlot()), dailyTasks: freeDaily }
-      : { plan: 'personal_plus', label: 'Personal Plus', monthUsed: readCount(id, plusSlot()), monthTasks: plusTasks };
+      ? { plan: 'personal', label: 'Personal Free', trialLeft: Math.max(0, trialTasks - readCount(id, 'personal_trial')), trialTasks, todayUsed: readCount(id, daySlot()), dailyTasks: freeDaily, ...q }
+      : { plan: 'personal_plus', label: 'Personal Plus', monthUsed: readCount(id, plusSlot()), monthTasks: plusTasks, ...q };
   }
 
   // ---- sign-up -----------------------------------------------------------------------------------------
@@ -212,7 +221,7 @@ export function createPersonal({
     try { const ent = await entitlements.get({ chatId: String(chatId) }); return isPersonalPlan(ent?.planKey); } catch { return false; }
   };
 
-  return { enabled, check, used, usage, signup, approve, deny, adminCommand, isPersonalAccount, limits: { trialTasks, poolPerMonth, freeDaily, plusTasks, signupsPerDay, signupsPerIpHour } };
+  return { enabled, check, settle, usage, signup, approve, deny, adminCommand, isPersonalAccount, limits: { trialTasks, poolPerMonth, freeDaily, plusTasks, questionsDaily, signupsPerDay, signupsPerIpHour } };
 }
 
 // POST /web/personal/signup from the website. Same origin rules and bot field as /web/inquiry.
