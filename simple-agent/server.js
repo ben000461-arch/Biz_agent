@@ -62,7 +62,7 @@ import { mountWebApi } from './webapi.js';
 import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
-import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep } from './officegoogle.js';
+import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
 import { cleanAskTurns, askPrompt } from './officeask.js';
 
@@ -2666,12 +2666,17 @@ const webOps = {
     let gctx = null, gtext = '';
     if (google && rules && rules.google !== false && userId && google.isConnected(googleKey(userId))) {
       const key = googleKey(userId), now = new Date(), tz = tenantTz(tenant);
-      gctx = { tz, now };
+      // on a Google Sheet: Agent writes its cells through the Sheets API (typing into the grid doesn't save), and
+      // reads the tab on screen so it knows what's there. Only this one Sheet, only when it's open on the page.
+      const sheet = sheetFromUrl(typeof b.page?.url === 'string' ? b.page.url : '');
+      gctx = { tz, now, sheet };
+      let cells = null;
+      if (sheet) { try { cells = await google.readSheet(key, sheet); } catch { cells = 'unavailable'; } }
       let events = null;
       if (wantsCalendar([request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' '))) {
         try { events = await google.eventsBetween(key, now.toISOString(), new Date(now.getTime() + 7 * 864e5).toISOString(), 40); } catch { events = 'unavailable'; }
       }
-      gtext = googlePrompt({ tz, now, events, email: google.connectedEmail(key) || '' });
+      gtext = googlePrompt({ tz, now, events, email: google.connectedEmail(key) || '', sheet, cells });
     }
     const extra = { failure: cleanFailure(b.failure), url: typeof b.page?.url === 'string' ? b.page.url : '', knowledge: facts, google: gtext };
     // With a screenshot and a model that can see, plan from the picture + the list; otherwise (or if that model
@@ -2770,6 +2775,15 @@ const webOps = {
     if (g.error) return { status: 400, body: { error: 'step', message: `That step can’t run: ${g.error}. Nothing was saved.` } };
     const st = g.step;
     try {
+      if (st.do === 'sheets_write') {
+        const w = await google.writeSheet(key, { sheet: st.sheet, gid: st.gid, tab: st.tab, range: st.range, values: st.values });
+        const bad = w.shown.flat().filter((v) => /^#(ERROR!|REF!|NAME\?|VALUE!|DIV\/0!|N\/A|NUM!)/.test(String(v ?? '')));
+        const where = String(w.updatedRange || st.range).replace(/^.*!/, '');
+        logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: `sheets ${w.updatedCells} cells` });
+        if (!w.updatedCells) return { status: 502, body: { error: 'google', message: 'Google didn’t confirm any cells were written. Check the Sheet.' } };
+        const note = bad.length ? ` Heads up: ${bad.length} cell${bad.length === 1 ? ' shows' : 's show'} ${[...new Set(bad)].slice(0, 2).join(', ')}, so check the formula.` : '';
+        return { body: { ok: true, message: `Wrote ${w.updatedCells} cell${w.updatedCells === 1 ? '' : 's'} in ${where}${w.tab ? ` (${w.tab})` : ''}.${note}` } };
+      }
       if (st.do === 'gmail_draft') {
         await google.createDraft(key, { to: st.to, subject: st.subject, body: st.value });
         logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: 'gmail draft' });
@@ -2783,6 +2797,7 @@ const webOps = {
       return { body: { ok: true, message: `Added to your calendar.${note}` } };
     } catch (err) {
       if (err instanceof NeedsReconnect || err instanceof NeedsMoreAccess) return { status: 409, body: { error: 'reconnect', message: 'Your Google connection needs to be set up again. Reconnect it on your Account page. Nothing was saved.' } };
+      if (st.do === 'sheets_write' && /error (403|404)/.test(String(err?.message))) return { status: 403, body: { error: 'sheet_access', message: 'Your Google account can’t edit this Sheet (or it wasn’t found). Nothing was written.' } };
       return { status: 502, body: { error: 'google', message: 'Google didn’t answer just now. Nothing was saved. Try again in a minute.' } };
     }
   },

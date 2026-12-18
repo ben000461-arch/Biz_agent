@@ -45,6 +45,9 @@ export function createLLM({
   const hosted = (tier) => tier === 'small' || tier === 'large' || tier === 'vision' || tier === 'agent';
   const keyFor = (tier) => (tier === 'agent' ? agent?.key || '' : groqKey);
   const baseFor = (tier) => (tier === 'agent' ? String(agent?.base || '').replace(/\/+$/, '') : groqBase);
+  // The agent tier can be Claude (AGENT_MODEL_BASE=https://api.anthropic.com/v1): it's called through Claude's own
+  // Messages API, because the OpenAI-style layer refuses the settings used here (temperature 0, JSON mode).
+  const claudeAgent = () => /(^|\.)anthropic\.com$/i.test((() => { try { return new URL(baseFor('agent')).hostname; } catch { return ''; } })());
   const available = (tier) => (tier === 'agent' ? Boolean(agent?.base && agent?.key && agent?.model) : hosted(tier) ? Boolean(groqKey) && Boolean(names[tier]) : tier === 'local' && localOn);
 
   // One attempt against one model. Returns { text, usage } or throws { retryable, message }.
@@ -53,8 +56,26 @@ export function createLLM({
     const userContent = image && (tier === 'vision' || tier === 'agent') ? [{ type: 'text', text: user }, { type: 'image_url', image_url: { url: image } }] : user;
     const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: userContent }];
     let res;
+    const claude = tier === 'agent' && claudeAgent();
     try {
-      if (hosted(tier)) {
+      if (claude) {
+        // Claude Messages API: system on top; a picture becomes an image block (base64 from the data: URL)
+        const toBlocks = (c) => {
+          if (typeof c === 'string') return c;
+          return c.map((part) => {
+            if (part.type !== 'image_url') return { type: 'text', text: part.text };
+            const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/i.exec(String(part.image_url?.url || ''));
+            return m ? { type: 'image', source: { type: 'base64', media_type: m[1].toLowerCase(), data: m[2] } } : { type: 'text', text: '(picture not available)' };
+          });
+        };
+        const msgs = [...history, { role: 'user', content: userContent }].map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: toBlocks(m.content) }));
+        const sys = json ? `${system}\n\nAnswer with one JSON object only, no other text.` : system;
+        res = await fetchImpl(`${baseFor(tier)}/messages`, {
+          method: 'POST', signal: AbortSignal.timeout(timeoutMs),
+          headers: { 'content-type': 'application/json', 'x-api-key': keyFor(tier), 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: names[tier], system: sys, messages: msgs, max_tokens: Math.max(maxTokens, 2048) }),
+        });
+      } else if (hosted(tier)) {
         const body = {
           model: names[tier], messages, temperature, max_completion_tokens: maxTokens,
           ...(json ? { response_format: { type: 'json_object' } } : {}),
@@ -85,9 +106,13 @@ export function createLLM({
     }
     let data;
     try { data = await res.json(); } catch { throw { retryable: true, message: 'bad response' }; }
-    const text = hosted(tier) ? data?.choices?.[0]?.message?.content : data?.message?.content;
+    let text = claude ? (Array.isArray(data?.content) ? data.content.filter((b) => b.type === 'text').map((b) => b.text).join('') : '')
+      : hosted(tier) ? data?.choices?.[0]?.message?.content : data?.message?.content;
+    // Claude may wrap JSON in a ```json fence; take what's inside
+    if (claude && json && typeof text === 'string') { const f = /```(?:json)?\s*([\s\S]*?)```/i.exec(text); if (f) text = f[1]; }
     if (typeof text !== 'string' || !text.trim()) throw { retryable: true, message: 'empty answer' };
-    const usage = hosted(tier)
+    const usage = claude ? { in: data.usage?.input_tokens ?? null, out: data.usage?.output_tokens ?? null }
+      : hosted(tier)
       ? { in: data.usage?.prompt_tokens ?? null, out: data.usage?.completion_tokens ?? null }
       : { in: data.prompt_eval_count ?? null, out: data.eval_count ?? null };
     return { text, usage };

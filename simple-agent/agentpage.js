@@ -113,7 +113,7 @@ export function appTips(host, url = '') {
   const h = String(host || '').toLowerCase(), u = String(url || '');
   if (h === 'mail.google.com') return 'Gmail: to write an email, click "Compose" first, then fill "To recipients", then "Subject", then the "Message Body" (a document). Never click "Send" unless the employee clearly asked to send. A draft saves on its own.';
   if (h === 'docs.google.com' && /\/presentation\//.test(u)) return 'Google Slides: each slide\'s boxes are listed as Text box "...". Write the title in the title box and the rest in the body box. To add a slide, click "New slide" and look again before writing on it. A content slide should have a title box and a body box ("Click to add text"); if a new slide only has a title and subtitle, click "Layout" and pick "Title and body" first. "Speaker notes" are NOT on the slide: only write there if asked. The slide marked "(showing now)" is the one on screen: write on it directly, do not click it. Make exactly as many slides as asked (count the slides listed). To delete a slide: click it, then the "Slide" menu, then "Delete slide". If the box you need is not listed, use "Spot on the slide: title area" or "Spot on the slide: main text area" instead: Agent finds the box there by double-clicking around that part of the slide.';
-  if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: click the "Name Box", type a cell like B2, press Enter (submit), then type the value into the cell editor.';
+  if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: typing into the grid, the cell editor or the Name Box does NOT save cells, so never write cells that way. Write cells with the "sheets_write" step under GOOGLE. If there is no GOOGLE section, change no cells: say in "say" that they need to connect their Google on their Account page so co|op AI can write in Sheets. Formatting (bold, freeze, sort) is done with the menus and toolbar.';
   if (h === 'docs.google.com' && /\/document\//.test(u)) return 'Google Docs: the page is one document. Add with "fill", rewrite with "replace", answer at a spot with "insert".';
   if (/(^|\.)outlook\.(office|live)\.com$/.test(h)) return 'Outlook: click "New mail", fill "To", "Add a subject", then the message body. Never click "Send" unless asked.';
   return '';
@@ -185,7 +185,7 @@ Documents and editors (kind "document": a Google Doc, an email body, a notes edi
 - New text automatically matches the document's current style. Only give a style when they ask for a different look, and then keep it the same for every paragraph.
 - To change how existing text looks (font, spacing, remove or add indents), "replace" it with exactly the same text plus the new style. Don't click toolbar formatting buttons for that: nothing is selected, so they do nothing.
 
-${google ? `\n${google}\n\n` : ''}Respond ONLY with JSON: {"say": string, "more": boolean, "steps": [{"do": "fill"|"insert"|"submit"|"replace"|"clear"|"undo"|"select"|"check"|"uncheck"|"click"${google ? '|"gmail_draft"|"calendar_add"' : ''}, "id": string, "value": string|null, "find": string|null, "swap": boolean|null, "style": object|null${google ? ', "to": string|null, "subject": string|null, "start": string|null, "end": string|null' : ''}}]}`;
+${google ? `\n${google}\n\n` : ''}Respond ONLY with JSON: {"say": string, "more": boolean, "steps": [{"do": "fill"|"insert"|"submit"|"replace"|"clear"|"undo"|"select"|"check"|"uncheck"|"click"${google ? '|"gmail_draft"|"calendar_add"|"sheets_write"' : ''}, "id": string, "value": string|null, "find": string|null, "swap": boolean|null, "style": object|null${google ? ', "to": string|null, "subject": string|null, "start": string|null, "end": string|null, "range": string|null, "values": array|null, "tab": string|null' : ''}}]}`;
   // fit the page into the budget: shorter page text first, then fewer (least useful) items
   let text = clip(snapshot.text || '', budget.text);
   let shown = lines.length;
@@ -228,7 +228,7 @@ export function safeUrl(v) {
   return u;
 }
 
-// google = { tz, now } when this person's own Google is connected and the office allows it; otherwise Google
+// google = { tz, now, sheet } (sheet = the Google Sheet open on the page, or null) when this person's own Google is connected and the office allows it; otherwise Google
 // steps are dropped like any unknown action.
 export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
   const byId = new Map(snapshot.elements.map((e) => [e.id, e]));

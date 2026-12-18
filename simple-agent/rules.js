@@ -15,7 +15,7 @@
 export const APPROVAL = ['small', 'task', 'every'];
 export const NEVER = ['money', 'send', 'delete'];
 export const MAX_SITES = 100;
-export const GOOGLE_STEPS = new Set(['gmail_draft', 'calendar_add']); // run by the agent server with the person's own Google
+export const GOOGLE_STEPS = new Set(['gmail_draft', 'calendar_add', 'sheets_write']); // run by the agent server with the person's own Google
 
 export function defaultRules() {
   return { sites: { mode: 'any', allow: [], block: [] }, approval: 'small', never: { money: true, send: false, delete: false }, google: true, screen: true };
