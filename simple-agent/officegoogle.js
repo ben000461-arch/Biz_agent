@@ -62,6 +62,12 @@ export function whenText(start, end, tz) {
   return sameDay ? `${day}, ${t(start)} to ${t(end)}` : `${day}, ${t(start)} to ${end.toLocaleDateString('en-US', { ...o, weekday: 'short', month: 'short', day: 'numeric' })}, ${t(end)}`;
 }
 
+// Where a saved draft opens in Gmail, in the right account. If Gmail doesn't know the id, it still lands in Drafts.
+export function draftLink(draft, email) {
+  const id = String(draft?.message?.id || '');
+  return `https://mail.google.com/mail/${email ? `?authuser=${encodeURIComponent(email)}` : ''}#drafts${/^[0-9a-f]+$/i.test(id) ? `?compose=${id}` : ''}`;
+}
+
 // A planned (or sent-back) Google step -> a clean step, or { error } in plain words.
 export function cleanGoogleStep(s, opts = {}) {
   const { tz, now = new Date() } = opts;

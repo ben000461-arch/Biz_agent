@@ -166,7 +166,7 @@ Rules:
 - When asked to WRITE something (a sentence, paragraph, essay, email, reply), compose it yourself and put the finished text in the value.
 - Don't click anything that pays, deletes, submits or sends unless the employee clearly asked for that.
 - At most ${MAX_STEPS} steps, in order. If it can't be done here, return no steps and say why in plain words.
-- "say" is one or two short, plain sentences: what you'll do, or why you can't. Talk like a person: never mention element ids (like "e7"), "listed elements" or other internals.
+- "say" is one or two short, plain sentences: what you'll do, or why you can't. When the answer is a list (emails, events, files, rows), put a short intro first, then each item on its own line starting with "- " (10 at most). Talk like a person: never mention element ids (like "e7"), "listed elements" or other internals.
 - Panels from other sites (listed under "Panels you can't see inside") are walled off. If the task continues in one, do the steps up to it, then in "say" tell the employee the one thing to do there themselves (for example: "I've opened Google Images: search 'dog' and click the one you want."), and stop.
 
 Looking again: you always get a fresh look after any click, so end your steps with the click and set "more": true if there's more to do after it. Some tasks need a look at the page after a step (a menu or dialog opens and shows new choices). Then plan only the steps up to that point and set "more": true; you'll get the updated page and can continue. ${last ? 'This is the LAST look: finish now or explain what is left, and set "more": false.' : `This is look ${round} of at most ${MAX_ROUNDS}.`}
@@ -178,7 +178,8 @@ Documents and editors (kind "document": a Google Doc, an email body, a notes edi
 - "clear" deletes everything. "undo" takes back your last change ("value": "all" to undo every change you made, back to the original).
 - Slides and other editors can have several text boxes, each listed as its own document (for example 'Text box "Click to add title"'). Write into the right one; a box showing "Click to add..." is empty.
 - Write the REAL content they asked for, about their topic (a deck about dogs and cats gets real titles and real points about dogs and cats). Never type placeholder text like "Slide 1 Title", "Subtitle here" or "Speaker notes here".
-- When the whole task is finished, return no steps, "more": false, and say what you did. Before saying it's finished, check the page text: is every part they asked for really there (every slide, every section, with real content)? If not, keep going.
+- When the whole task is finished, return no steps, "more": false, and say what you did and what came of it. After a search, say how many results the page shows and name the newest or best match; if there are none, say so.
+- Your notes in this chat may say you couldn't read back text you wrote. Look for it on the page first, and never write the same text twice. Before saying it's finished, check the page text: is every part they asked for really there (every slide, every section, with real content)? If not, keep going.
 - Don't ask the employee for content you can write yourself. "Add the history of Pagani" means YOU write a short history of Pagani.
 - Text format: a line "# Title" is the title, "## Heading" a heading, a blank line between paragraphs. Never run paragraphs together.
 - Style (optional, on fill/replace): "style": {"font": "Times New Roman", "size": 12, "spacing": "single"|"1.5"|"double", "indent": true|false (first-line indent), "align": "left"|"center"|"right"|"justify"}.
@@ -313,11 +314,11 @@ export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
     return st.do === 'select' || st.do === 'check' || st.do === 'uncheck';
   });
   const lastStep = steps[steps.length - 1];
-  const endsWithClick = steps.length > 0 && (lastStep.do === 'open' || lastStep.do === 'switch' || (lastStep.do === 'click' && !byId.get(lastStep.id)?.search));
+  const endsWithClick = steps.length > 0 && (lastStep.do === 'open' || lastStep.do === 'switch' || lastStep.do === 'submit' || (lastStep.do === 'click' && !byId.get(lastStep.id)?.search));
   const more = (data?.more === true || cutAfterClick || endsWithClick) && steps.length > 0 && round < MAX_ROUNDS;
   // math that doesn't add up is flagged and never runs on its own
   const mathWarnings = steps.flatMap((st) => checkMath(st.value).map((m) => `Check this math in "${st.label}": ${m}`)).slice(0, 5);
-  const say = clip(data?.say, 400).trim() || (steps.length ? `I'll do ${steps.length} step${steps.length === 1 ? '' : 's'} on this page.` : "I couldn't find a way to do that on this page.");
+  const say = clip(data?.say, 1200).replace(/\n{3,}/g, '\n\n').trim() || (steps.length ? `I'll do ${steps.length} step${steps.length === 1 ? '' : 's'} on this page.` : "I couldn't find a way to do that on this page.");
   return { say, steps, dropped, auto: auto && !mathWarnings.length, more, mathWarnings };
 }
 

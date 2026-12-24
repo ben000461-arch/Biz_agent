@@ -62,7 +62,7 @@ import { mountWebApi } from './webapi.js';
 import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
-import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl } from './officegoogle.js';
+import { draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
 import { cleanAskTurns, askPrompt } from './officeask.js';
 
@@ -2785,16 +2785,16 @@ const webOps = {
         return { body: { ok: true, message: `Wrote ${w.updatedCells} cell${w.updatedCells === 1 ? '' : 's'} in ${where}${w.tab ? ` (${w.tab})` : ''}.${note}` } };
       }
       if (st.do === 'gmail_draft') {
-        await google.createDraft(key, { to: st.to, subject: st.subject, body: st.value });
+        const d = await google.createDraft(key, { to: st.to, subject: st.subject, body: st.value });
         logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: 'gmail draft' });
-        return { body: { ok: true, message: 'Saved in your Gmail drafts. It wasn’t sent.' } };
+        return { body: { ok: true, message: 'Saved to your Gmail Drafts. It wasn’t sent.', link: draftLink(d, google.connectedEmail(key)), linkText: 'Open draft' } };
       }
       let clash = [];
       try { clash = (await google.eventsBetween(key, st.start, st.end, 5)).filter((e) => !e.allDay); } catch { clash = []; }
-      await google.createEvent(key, { title: st.value, startISO: st.start, endISO: st.end, tz });
+      const ev = await google.createEvent(key, { title: st.value, startISO: st.start, endISO: st.end, tz });
       logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: 'calendar event' });
       const note = clash.length ? ` Heads up: it overlaps ${clash.slice(0, 2).map((e) => `“${String(e.title).slice(0, 60)}”`).join(' and ')}.` : '';
-      return { body: { ok: true, message: `Added to your calendar.${note}` } };
+      return { body: { ok: true, message: `Added to your calendar.${note}`, ...(typeof ev?.htmlLink === 'string' ? { link: ev.htmlLink, linkText: 'Open event' } : {}) } };
     } catch (err) {
       if (err instanceof NeedsReconnect || err instanceof NeedsMoreAccess) return { status: 409, body: { error: 'reconnect', message: 'Your Google connection needs to be set up again. Reconnect it on your Account page. Nothing was saved.' } };
       if (st.do === 'sheets_write' && /error (403|404)/.test(String(err?.message))) return { status: 403, body: { error: 'sheet_access', message: 'Your Google account can’t edit this Sheet (or it wasn’t found). Nothing was written.' } };
