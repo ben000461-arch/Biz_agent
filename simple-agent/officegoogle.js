@@ -6,6 +6,10 @@
 //   sheets_write  { range, values, tab }  writes cells in the Google Sheet open on the page (Sheets API),
 //                                          then reads them back. Typing into Sheets' grid doesn't save cells.
 //
+// NO CONNECTION NEEDED: when the person hasn't connected Google (the normal case), the same three steps run in
+// their own browser instead (kind 'browser', opts.via = 'browser'): a new Gmail message or a new Calendar event
+// opens already filled in, for THEM to send or save, and Sheets cells are typed with real keys and read back.
+//
 // All always wait for Approve. Every step is checked here twice: when the plan is made, and again when the
 // extension asks to run it (the extension is never trusted to send a step that's safe).
 
@@ -18,7 +22,7 @@ const SHEET_ID = /^[A-Za-z0-9_-]{20,100}$/;
 
 // The Google Sheet a page shows -> { id, gid } (gid = which tab), or null.
 export function sheetFromUrl(url) {
-  const m = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]{20,100})(?:[/?#]|$)/.exec(String(url || ''));
+  const m = /^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{20,100})(?:[/?#]|$)/.exec(String(url || ''));
   if (!m) return null;
   const g = /[#&?]gid=(\d{1,12})/.exec(String(url));
   return { id: m[1], gid: g ? g[1] : null };
@@ -68,8 +72,32 @@ export function draftLink(draft, email) {
   return `https://mail.google.com/mail/${email ? `?authuser=${encodeURIComponent(email)}` : ''}#drafts${/^[0-9a-f]+$/i.test(id) ? `?compose=${id}` : ''}`;
 }
 
+// The same step for someone who hasn't connected Google: it runs in their browser, with nothing to authorize.
+const MAX_LINK = 7500; // longer addresses get cut off or refused
+const stamp = (iso) => new Date(iso).toISOString().replace(/[-:]|\.\d{3}/g, '');
+export function browserStep(st) {
+  const q = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  if (st.do === 'gmail_draft') {
+    const link = `https://mail.google.com/mail/?${q({ view: 'cm', fs: '1', to: st.to, su: st.subject, body: st.value })}`;
+    if (link.length > MAX_LINK) return { error: 'that email is too long to open filled in. Open a new message first, then ask again' };
+    return { step: { ...st, kind: 'browser', label: st.label.replace(/^Save a Gmail draft/, 'Open a new email') } };
+  }
+  if (st.do === 'calendar_add') return { step: { ...st, kind: 'browser', label: st.label.replace(/^Add to your calendar/, 'Open a new calendar event'), link: `https://calendar.google.com/calendar/render?${q({ action: 'TEMPLATE', text: st.value, dates: `${stamp(st.start)}/${stamp(st.end)}` }).replace('%2F', '/')}` } };
+  return { step: { ...st, kind: 'browser' } };
+}
+
+// The cells the extension read from the Sheet on screen -> the same shape google.readSheet gives, or 'unavailable'.
+export function cleanCells(raw, mask = (x) => x) {
+  if (!raw || !Array.isArray(raw.rows)) return 'unavailable';
+  return { tab: oneLine(raw.tab, 100), rows: raw.rows.slice(0, 200).map((r) => (Array.isArray(r) ? r : []).slice(0, MAX_COLS).map((v) => mask(oneLine(v, 200)))) };
+}
+
 // A planned (or sent-back) Google step -> a clean step, or { error } in plain words.
 export function cleanGoogleStep(s, opts = {}) {
+  const r = checkStep(s, opts);
+  return r.step && opts.via === 'browser' ? browserStep(r.step) : r;
+}
+function checkStep(s, opts) {
   const { tz, now = new Date() } = opts;
   const action = String(s?.do || '').toLowerCase();
   if (action === 'gmail_draft') {
@@ -126,7 +154,7 @@ export function cleanGoogleStep(s, opts = {}) {
 }
 
 // What the planner is told when this person's Google is connected (and allowed).
-export function googlePrompt({ tz, now = new Date(), events = null, email = '', sheet = null, cells = null }) {
+export function googlePrompt({ tz, now = new Date(), events = null, email = '', sheet = null, cells = null, via = '' }) {
   const zone = validTz(tz) ? tz : 'UTC';
   const p = zonedParts(now, zone);
   const pad = (n) => String(n).padStart(2, '0');
@@ -153,6 +181,12 @@ export function googlePrompt({ tz, now = new Date(), events = null, email = '', 
         : `\nTHE SHEET ON SCREEN (tab “${oneLine(cells.tab, 60)}”): empty. Row 1 is A1, B1, C1...`;
     } else if (cells === 'unavailable') sh += '\nTHE SHEET ON SCREEN: its cells couldn’t be read right now. Don’t guess what’s in them.';
   }
+  if (via === 'browser') return `GOOGLE: you may also use these steps, which run in this employee's own browser (no id needed). Nothing needs connecting, so never ask them to connect an account:
+- {"do":"gmail_draft","to":"a@b.com, c@d.com","subject":"...","value":"the email body"} opens a NEW email in Gmail in a new tab with everything filled in, for them to check and send themselves. It never sends. Use it when they ask you to write or draft a new email and no new message or reply is open on this page. In "say", tell them it opens in a new tab. If they want it sent to themselves and you don't know their address, leave "to" empty and say so.
+- {"do":"calendar_add","value":"event name","start":"YYYY-MM-DDTHH:MM","end":"YYYY-MM-DDTHH:MM"} opens a new Google Calendar event with the details filled in, in ${zone} time, for them to press Save. Only when they ask to add, book or schedule something. If they give no length, use one hour. If a day or time isn't clear, ask in "say" instead.${sh}
+Use at most ONE of gmail_draft or calendar_add per plan. Only use real email addresses from the request, the page or the business's facts; never make one up.
+You can't see their calendar unless Google Calendar is open on this page. If they ask about their schedule and it isn't, use "open" with https://calendar.google.com/calendar/r/week and answer from the page once it's open.
+Now: ${nowText}.`;
   return `GOOGLE: this employee connected their own Google${email ? ` (${email})` : ''}. Besides page steps you may use these steps that run on their account (no id needed, never on the page):
 - {"do":"gmail_draft","to":"a@b.com, c@d.com","subject":"...","value":"the email body"} saves a DRAFT in their Gmail. It never sends. Use it when they ask you to write or draft an email and they're not already in an email on this page.
 - {"do":"calendar_add","value":"event name","start":"YYYY-MM-DDTHH:MM","end":"YYYY-MM-DDTHH:MM"} adds an event to their calendar, in ${zone} time. Only when they ask to add, book or schedule something. If a day or time isn't clear, ask in "say" instead.${sh}

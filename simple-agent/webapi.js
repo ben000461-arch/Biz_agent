@@ -173,7 +173,7 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     }
   };
   const person = (req) => (/^[0-9a-f-]{36}$/i.test(String(req.query.person || '')) ? String(req.query.person) : '');
-  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage', '/office/ask', '/office/company', '/office/appearance', '/office/logo', '/office/logo/remove', '/office/delete-request'], cors, (_req, res) => res.status(204).end());
+  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/tools', '/office/tools/request', '/office/github/connect', '/office/github/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage', '/office/ask', '/office/company', '/office/appearance', '/office/logo', '/office/logo/remove', '/office/delete-request'], cors, (_req, res) => res.status(204).end());
   router.get('/office/me', cors, limitIp, whoOffice, run(async (req) => {
     const b = await office.business(req.member.chatId);
     // only an owner whose business also signed up for Agent gets the link over to the Agent dashboard
@@ -288,6 +288,11 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
   router.get('/office/billing', cors, limitIp, whoOffice, run((req) => (ops.officeBilling ? ops.officeBilling(req.member) : { body: { available: false } })));
   router.post('/office/billing/checkout', cors, limitIp, json, whoOffice, run((req) => (ops.officeBillingCheckout ? ops.officeBillingCheckout(req.member, req.body) : { status: 404, body: { error: 'off' } })));
   router.post('/office/billing/portal', cors, limitIp, json, whoOffice, run((req) => (ops.officeBillingPortal ? ops.officeBillingPortal(req.member) : { status: 404, body: { error: 'off' } })));
+  // ---- Settings > Connections: optional tools, and asking for a new one
+  router.get('/office/tools', cors, limitIp, whoOffice, run((req) => (ops.officeTools ? ops.officeTools(req.member) : { body: { github: { available: false }, canRequest: false, requests: [] } })));
+  router.post('/office/tools/request', cors, limitIp, json, whoOffice, run((req) => (ops.officeToolRequest ? ops.officeToolRequest(req.member, req.body) : { status: 404, body: { error: 'off', message: 'That isn’t available yet.' } })));
+  router.post('/office/github/connect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGithubConnect ? ops.officeGithubConnect(req.member) : { status: 404, body: { error: 'off', message: 'That isn’t available yet.' } })));
+  router.post('/office/github/disconnect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGithubDisconnect ? ops.officeGithubDisconnect(req.member) : { status: 404, body: { error: 'off', message: 'That isn’t available yet.' } })));
   router.get('/office/google', cors, limitIp, whoOffice, run((req) => (ops.officeGoogle ? ops.officeGoogle(req.member) : { body: { available: false } })));
   router.post('/office/google/connect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGoogleConnect ? ops.officeGoogleConnect(req.member) : noGoogle)));
   router.post('/office/google/disconnect', cors, limitIp, json, whoOffice, run((req) => (ops.officeGoogleDisconnect ? ops.officeGoogleDisconnect(req.member) : noGoogle)));

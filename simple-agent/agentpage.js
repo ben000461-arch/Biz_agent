@@ -113,7 +113,7 @@ export function appTips(host, url = '') {
   const h = String(host || '').toLowerCase(), u = String(url || '');
   if (h === 'mail.google.com') return 'Gmail: to write an email, click "Compose" first, then fill "To recipients", then "Subject", then the "Message Body" (a document). Never click "Send" unless the employee clearly asked to send. A draft saves on its own.';
   if (h === 'docs.google.com' && /\/presentation\//.test(u)) return 'Google Slides: each slide\'s boxes are listed as Text box "...". Write the title in the title box and the rest in the body box. To add a slide, click "New slide" and look again before writing on it. A content slide should have a title box and a body box ("Click to add text"); if a new slide only has a title and subtitle, click "Layout" and pick "Title and body" first. "Speaker notes" are NOT on the slide: only write there if asked. The slide marked "(showing now)" is the one on screen: write on it directly, do not click it. Make exactly as many slides as asked (count the slides listed). To delete a slide: click it, then the "Slide" menu, then "Delete slide". If the box you need is not listed, use "Spot on the slide: title area" or "Spot on the slide: main text area" instead: Agent finds the box there by double-clicking around that part of the slide.';
-  if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: typing into the grid, the cell editor or the Name Box does NOT save cells, so never write cells that way. Write cells with the "sheets_write" step under GOOGLE. If there is no GOOGLE section, change no cells: say in "say" that they need to connect their Google on their Account page so co|op AI can write in Sheets. Formatting (bold, freeze, sort) is done with the menus and toolbar.';
+  if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: typing into the grid, the cell editor or the Name Box does NOT save cells, so never write cells that way. Write cells with the "sheets_write" step under GOOGLE. If there is no GOOGLE section, change no cells: say in "say" that they need the newest version of the co|op extension to write in Sheets. Formatting (bold, freeze, sort) is done with the menus and toolbar.';
   if (h === 'docs.google.com' && /\/document\//.test(u)) return 'Google Docs: the page is one document. Add with "fill", rewrite with "replace", answer at a spot with "insert".';
   if (/(^|\.)outlook\.(office|live)\.com$/.test(h)) return 'Outlook: click "New mail", fill "To", "Add a subject", then the message body. Never click "Send" unless asked.';
   return '';
@@ -303,7 +303,7 @@ export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
   }
   const auto = steps.length > 0 && steps.length <= AUTO_MAX_STEPS && steps.every((st) => {
     if (st.do === 'open' || st.do === 'switch') return true; // just looking at another page; nothing changes
-    if (st.kind === 'google') return false; // saving to their Gmail or calendar always waits for Approve
+    if (st.kind === 'google' || st.kind === 'browser') return false; // their email, calendar and Sheets cells always wait for Approve
     const el = byId.get(st.id);
     if (st.do === 'fill') return el.kind === 'document' || !el.value;
     if (st.do === 'insert') return !st.swap || /_{3,}/.test(st.find); // adding next to text, or filling a blank line

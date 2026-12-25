@@ -126,14 +126,31 @@ export function mountToolRequests(app, {
   const off = (res) => res.status(501).json({ error: 'toolreq_off' });
   const gate = (req, res, next) => (limited(`ip:${req.ip || 'x'}`, 90) ? res.status(429).json({ error: 'too many requests' }) : next());
 
+  // used by the routes below and by the Office dashboard (Settings > Connections)
+  const listFor = (chatId) => rows(`tool_requests?chat_id=eq.${eq(chatId)}&select=id,tool_name,tool_url,access,status,decision_note,created_at,decided_at&order=id.desc&limit=20`, { method: 'GET', headers: headers() });
+  async function newFor(chatId, input) {
+    const v = validate(input);
+    if (v.error) return { status: 400, body: { error: 'invalid', message: v.error } };
+    const mine = await rows(`tool_requests?chat_id=eq.${eq(chatId)}&created_at=gte.${eq(new Date(now() - 864e5).toISOString())}&select=id,tool_name,status&limit=100`, { method: 'GET', headers: headers() });
+    const pending = mine.filter((r) => r.status === 'pending');
+    if (pending.some((r) => String(r.tool_name).toLowerCase() === v.value.tool_name.toLowerCase())) return { status: 409, body: { error: 'duplicate', message: `You already asked for ${v.value.tool_name}. It is waiting for a decision.` } };
+    if (pending.length >= MAX_PENDING) return { status: 429, body: { error: 'too_many_pending', message: `You have ${MAX_PENDING} requests waiting. We will get to those first.` } };
+    if (mine.length >= MAX_PER_DAY) return { status: 429, body: { error: 'too_many_today', message: 'That is a lot of requests for one day. Try again tomorrow.' } };
+    const made = await rows('tool_requests', { method: 'POST', headers: headers('return=representation'), body: JSON.stringify({ chat_id: chatId, ...v.value }) });
+    const row = made[0];
+    if (!row?.id) throw new Error('request not saved');
+    log(`[toolreq] #${row.id} ${v.value.tool_name} requested by chat ${chatId}`);
+    tell(notifyAdmin, alertText(row, typeof describeChat === 'function' ? describeChat(chatId) : null));
+    return { body: { ok: true, id: row.id } };
+  }
+
   app.options(['/web/toolreq/list', '/web/toolreq/new', '/web/toolreq/cancel'], cors, (_req, res) => res.status(204).end());
 
   app.get('/web/toolreq/list', cors, gate, async (req, res) => {
     if (!enabled) return off(res);
     try {
       const me = await who(req, res); if (!me) return;
-      const list = await rows(`tool_requests?chat_id=eq.${eq(me.chatId)}&select=id,tool_name,tool_url,access,status,decision_note,created_at,decided_at&order=id.desc&limit=20`, { method: 'GET', headers: headers() });
-      res.json({ requests: list });
+      res.json({ requests: await listFor(me.chatId) });
     } catch (err) {
       console.error('[toolreq] list failed:', err?.message || 'Error');
       res.status(500).json({ error: 'something went wrong' });
@@ -144,19 +161,8 @@ export function mountToolRequests(app, {
     if (!enabled) return off(res);
     try {
       const me = await who(req, res); if (!me) return;
-      const v = validate(req.body);
-      if (v.error) return res.status(400).json({ error: 'invalid', message: v.error });
-      const mine = await rows(`tool_requests?chat_id=eq.${eq(me.chatId)}&created_at=gte.${eq(new Date(now() - 864e5).toISOString())}&select=id,tool_name,status&limit=100`, { method: 'GET', headers: headers() });
-      const pending = mine.filter((r) => r.status === 'pending');
-      if (pending.some((r) => String(r.tool_name).toLowerCase() === v.value.tool_name.toLowerCase())) return res.status(409).json({ error: 'duplicate', message: `You already asked for ${v.value.tool_name}. It is waiting for a decision.` });
-      if (pending.length >= MAX_PENDING) return res.status(429).json({ error: 'too_many_pending', message: `You have ${MAX_PENDING} requests waiting. We will get to those first.` });
-      if (mine.length >= MAX_PER_DAY) return res.status(429).json({ error: 'too_many_today', message: 'That is a lot of requests for one day. Try again tomorrow.' });
-      const made = await rows('tool_requests', { method: 'POST', headers: headers('return=representation'), body: JSON.stringify({ chat_id: me.chatId, ...v.value }) });
-      const row = made[0];
-      if (!row?.id) throw new Error('request not saved');
-      log(`[toolreq] #${row.id} ${v.value.tool_name} requested by chat ${me.chatId}`);
-      tell(notifyAdmin, alertText(row, typeof describeChat === 'function' ? describeChat(me.chatId) : null));
-      res.json({ ok: true, id: row.id });
+      const out = await newFor(me.chatId, req.body);
+      res.status(out.status || 200).json(out.body);
     } catch (err) {
       console.error('[toolreq] new failed:', err?.message || 'Error');
       res.status(500).json({ error: 'something went wrong' });
@@ -207,5 +213,5 @@ export function mountToolRequests(app, {
   }
 
   log(`Tool requests: ${enabled ? 'on' : 'OFF (no database settings)'}${enabled && !admin ? ', owner id missing' : ''}.`);
-  return { enabled, adminCommand };
+  return { enabled, adminCommand, listFor, newFor };
 }
