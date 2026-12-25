@@ -41,7 +41,7 @@ import { createLogger } from './logger.js';
 import { createAlerts, redact } from './alerts.js';
 import { createAccounts } from './account.js';
 import { createNotes } from './notes.js';
-import { cleanSnapshot, cleanHistory, cleanShot, cleanFailure, planPrompt, checkPlan, MAX_ROUNDS } from './agentpage.js';
+import { maskSensitive, cleanSnapshot, cleanHistory, cleanShot, cleanFailure, planPrompt, checkPlan, MAX_ROUNDS } from './agentpage.js';
 import { createLinker } from './linker.js';
 import { createSignups, shortId } from './signups.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -62,7 +62,7 @@ import { mountWebApi } from './webapi.js';
 import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
-import { googleKey, googlePrompt, wantsCalendar, cleanGoogleStep } from './officegoogle.js';
+import { cleanCells, draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
 import { cleanAskTurns, askPrompt } from './officeask.js';
 
@@ -2666,12 +2666,25 @@ const webOps = {
     let gctx = null, gtext = '';
     if (google && rules && rules.google !== false && userId && google.isConnected(googleKey(userId))) {
       const key = googleKey(userId), now = new Date(), tz = tenantTz(tenant);
-      gctx = { tz, now };
+      // on a Google Sheet: Agent writes its cells through the Sheets API (typing into the grid doesn't save), and
+      // reads the tab on screen so it knows what's there. Only this one Sheet, only when it's open on the page.
+      const sheet = sheetFromUrl(typeof b.page?.url === 'string' ? b.page.url : '');
+      gctx = { tz, now, sheet };
+      let cells = null;
+      if (sheet) { try { cells = await google.readSheet(key, sheet); } catch { cells = 'unavailable'; } }
       let events = null;
       if (wantsCalendar([request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' '))) {
         try { events = await google.eventsBetween(key, now.toISOString(), new Date(now.getTime() + 7 * 864e5).toISOString(), 40); } catch { events = 'unavailable'; }
       }
-      gtext = googlePrompt({ tz, now, events, email: google.connectedEmail(key) || '' });
+      gtext = googlePrompt({ tz, now, events, email: google.connectedEmail(key) || '', sheet, cells });
+    }
+    // Not connected (the normal case): the same steps run in their own browser, with nothing to authorize. Only for
+    // extensions that know how (0.12 and up say so). Sheet cells come from the page they have open.
+    if (!gctx && b.browserSteps === true) {
+      const now = new Date(), tz = validTz(b.tz) ? String(b.tz) : tenantTz(tenant);
+      const sheet = sheetFromUrl(typeof b.page?.url === 'string' ? b.page.url : '');
+      gctx = { tz, now, sheet, via: 'browser' };
+      gtext = googlePrompt({ tz, now, sheet, cells: sheet ? cleanCells(b.cells, maskSensitive) : null, via: 'browser' });
     }
     const extra = { failure: cleanFailure(b.failure), url: typeof b.page?.url === 'string' ? b.page.url : '', knowledge: facts, google: gtext };
     // With a screenshot and a model that can see, plan from the picture + the list; otherwise (or if that model
@@ -2770,19 +2783,29 @@ const webOps = {
     if (g.error) return { status: 400, body: { error: 'step', message: `That step can’t run: ${g.error}. Nothing was saved.` } };
     const st = g.step;
     try {
+      if (st.do === 'sheets_write') {
+        const w = await google.writeSheet(key, { sheet: st.sheet, gid: st.gid, tab: st.tab, range: st.range, values: st.values });
+        const bad = w.shown.flat().filter((v) => /^#(ERROR!|REF!|NAME\?|VALUE!|DIV\/0!|N\/A|NUM!)/.test(String(v ?? '')));
+        const where = String(w.updatedRange || st.range).replace(/^.*!/, '');
+        logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: `sheets ${w.updatedCells} cells` });
+        if (!w.updatedCells) return { status: 502, body: { error: 'google', message: 'Google didn’t confirm any cells were written. Check the Sheet.' } };
+        const note = bad.length ? ` Heads up: ${bad.length} cell${bad.length === 1 ? ' shows' : 's show'} ${[...new Set(bad)].slice(0, 2).join(', ')}, so check the formula.` : '';
+        return { body: { ok: true, message: `Wrote ${w.updatedCells} cell${w.updatedCells === 1 ? '' : 's'} in ${where}${w.tab ? ` (${w.tab})` : ''}.${note}` } };
+      }
       if (st.do === 'gmail_draft') {
-        await google.createDraft(key, { to: st.to, subject: st.subject, body: st.value });
+        const d = await google.createDraft(key, { to: st.to, subject: st.subject, body: st.value });
         logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: 'gmail draft' });
-        return { body: { ok: true, message: 'Saved in your Gmail drafts. It wasn’t sent.' } };
+        return { body: { ok: true, message: 'Saved to your Gmail Drafts. It wasn’t sent.', link: draftLink(d, google.connectedEmail(key)), linkText: 'Open draft' } };
       }
       let clash = [];
       try { clash = (await google.eventsBetween(key, st.start, st.end, 5)).filter((e) => !e.allDay); } catch { clash = []; }
-      await google.createEvent(key, { title: st.value, startISO: st.start, endISO: st.end, tz });
+      const ev = await google.createEvent(key, { title: st.value, startISO: st.start, endISO: st.end, tz });
       logEvent(tenant, { kind: 'action', action: 'agent_google', status: 'done', detail: 'calendar event' });
       const note = clash.length ? ` Heads up: it overlaps ${clash.slice(0, 2).map((e) => `“${String(e.title).slice(0, 60)}”`).join(' and ')}.` : '';
-      return { body: { ok: true, message: `Added to your calendar.${note}` } };
+      return { body: { ok: true, message: `Added to your calendar.${note}`, ...(typeof ev?.htmlLink === 'string' ? { link: ev.htmlLink, linkText: 'Open event' } : {}) } };
     } catch (err) {
       if (err instanceof NeedsReconnect || err instanceof NeedsMoreAccess) return { status: 409, body: { error: 'reconnect', message: 'Your Google connection needs to be set up again. Reconnect it on your Account page. Nothing was saved.' } };
+      if (st.do === 'sheets_write' && /error (403|404)/.test(String(err?.message))) return { status: 403, body: { error: 'sheet_access', message: 'Your Google account can’t edit this Sheet (or it wasn’t found). Nothing was written.' } };
       return { status: 502, body: { error: 'google', message: 'Google didn’t answer just now. Nothing was saved. Try again in a minute.' } };
     }
   },
@@ -2943,6 +2966,30 @@ const webOps = {
   },
   async officeGoogleDisconnect(member) {
     if (google) await google.disconnect(googleKey(member.userId));
+    return { body: { ok: true } };
+  },
+  // ---- Office: Settings > Connections. co|op works in the browser without any of this; connecting is optional.
+  async officeTools(member) {
+    const owner = member.role === 'owner', tenant = store.get(member.chatId);
+    // GitHub is only offered where a connection does something: accounts that use co|op for code
+    const gh = Boolean(owner && github && tenant?.tools?.includes('github'));
+    let requests = null;
+    if (owner && toolReq.enabled) { try { requests = (await toolReq.listFor(member.chatId)).filter((r) => r.status !== 'cancelled').slice(0, 10).map((r) => ({ id: r.id, name: r.tool_name, status: r.status, note: r.decision_note || '' })); } catch { requests = null; } }
+    return { body: { github: { available: gh, connected: gh && github.isConnected(member.chatId), account: gh ? github.connectedAccount(member.chatId) : null }, canRequest: Boolean(requests), requests: requests || [] } };
+  },
+  async officeToolRequest(member, b) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Ask your office’s owner to request new tools.' } };
+    if (!toolReq.enabled) return { status: 404, body: { error: 'off', message: 'Tool requests aren’t available yet.' } };
+    return toolReq.newFor(member.chatId, { name: b?.name, purpose: b?.purpose, access: 'read', how: 'unsure' });
+  },
+  async officeGithubConnect(member) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can connect GitHub.' } };
+    if (!github || !store.get(member.chatId)?.tools?.includes('github')) return { status: 404, body: { error: 'off', message: 'GitHub isn’t available for your account yet.' } };
+    return { body: { url: github.startInstall(member.chatId, { back: 'office' }) } };
+  },
+  async officeGithubDisconnect(member) {
+    if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can disconnect GitHub.' } };
+    if (github) await github.disconnect(member.chatId);
     return { body: { ok: true } };
   },
   // someone left the office: their Google goes with them
@@ -3153,6 +3200,12 @@ app.get('/oauth/github/callback', async (req, res) => {
   // The owner changed which projects are shared: nothing for us to do.
   if (!error && setupAction === 'update' && typeof state !== 'string') {
     return res.send(page('Updated ✓', 'Your GitHub project choices are saved. You can close this tab.'));
+  }
+  const fromOffice = typeof state === 'string' && github.peekBack(state) === 'office';
+  const toOffice = (result) => res.redirect(302, `${OFFICE_APP_URL}?github=${result}#account/connections`);
+  if (fromOffice) {
+    if (error || typeof code !== 'string') { github.dropState(state); return toOffice('cancelled'); }
+    try { await github.finishInstall(state, code, typeof installationId === 'string' ? installationId : ''); return toOffice('connected'); } catch (err) { console.error('Office GitHub connect failed:', redact(err.message, 200)); return toOffice('failed'); }
   }
   if (error || typeof code !== 'string' || typeof state !== 'string') {
     return res.status(400).send(page('Not connected', 'The GitHub connection was cancelled. To try again, type connect in your agent chat.'));

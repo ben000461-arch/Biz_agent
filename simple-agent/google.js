@@ -9,6 +9,7 @@ import { zonedParts, zonedToUtc } from './when.js';
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/calendar.events', // read events, and add the ones the owner said yes to
+  'https://www.googleapis.com/auth/spreadsheets', // read the Sheet open on the page, and write the cells they approved
 ];
 
 export class NeedsReconnect extends Error {}
@@ -21,6 +22,8 @@ export function createGoogle({ clientId, clientSecret, publicUrl, vault, bases =
   const REVOKE = bases.revoke || 'https://oauth2.googleapis.com/revoke';
   const GMAIL = bases.gmail || 'https://gmail.googleapis.com/gmail/v1';
   const CAL = bases.calendar || 'https://www.googleapis.com/calendar/v3';
+  const SHEETS = bases.sheets || 'https://sheets.googleapis.com/v4';
+  const quoteTab = (t) => `'${String(t).replace(/'/g, "''")}'`;
   const redirectUri = `${String(publicUrl).replace(/\/$/, '')}/oauth/google/callback`;
 
   // state value -> which chat started the sign-in. Single use, 10 minutes.
@@ -203,6 +206,40 @@ export function createGoogle({ clientId, clientSecret, publicUrl, vault, bases =
         end: e.end?.dateTime || e.end?.date,
         allDay: Boolean(e.start?.date && !e.start?.dateTime),
       }));
+    },
+
+    // Which tab of a Sheet: the one named, else the one with this gid (the tab on screen), else the first.
+    async sheetTab(chatId, { sheet, gid = null, tab = '' }) {
+      if (tab) return tab;
+      const token = await this.accessToken(chatId);
+      const meta = await googleFetch(`${SHEETS}/spreadsheets/${encodeURIComponent(sheet)}?fields=sheets.properties(sheetId,title)`, token);
+      const list = (meta.sheets || []).map((x) => x.properties || {});
+      const hit = (gid != null && list.find((p) => String(p.sheetId) === String(gid))) || list[0];
+      return hit?.title || '';
+    },
+
+    // The cells of one tab, as shown (first `maxRows` rows), so the planner knows what's there.
+    async readSheet(chatId, { sheet, gid = null, tab = '', maxRows = 60 }) {
+      const title = await this.sheetTab(chatId, { sheet, gid, tab });
+      const token = await this.accessToken(chatId);
+      const a1 = title ? `${quoteTab(title)}!A1:Z${maxRows}` : `A1:Z${maxRows}`;
+      const data = await googleFetch(`${SHEETS}/spreadsheets/${encodeURIComponent(sheet)}/values/${encodeURIComponent(a1)}?valueRenderOption=FORMATTED_VALUE`, token);
+      return { tab: title, rows: data.values || [] };
+    },
+
+    // Writes cells the person approved (typed as if by hand, so =SUM(...) and dates work), and returns what the
+    // cells show afterwards, straight from Google, so "done" is checked.
+    async writeSheet(chatId, { sheet, gid = null, tab = '', range, values }) {
+      const title = await this.sheetTab(chatId, { sheet, gid, tab });
+      const token = await this.accessToken(chatId);
+      const a1 = title ? `${quoteTab(title)}!${range}` : range;
+      const q = new URLSearchParams({ valueInputOption: 'USER_ENTERED', includeValuesInResponse: 'true', responseValueRenderOption: 'FORMATTED_VALUE' });
+      const r = await googleFetch(`${SHEETS}/spreadsheets/${encodeURIComponent(sheet)}/values/${encodeURIComponent(a1)}?${q}`, token, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range: a1, majorDimension: 'ROWS', values }),
+      });
+      return { tab: title, updatedRange: r.updatedRange || a1, updatedCells: r.updatedCells || 0, shown: r.updatedData?.values || [] };
     },
 
     // Adds ONE event to the owner's main calendar. Only called after they said yes in chat.

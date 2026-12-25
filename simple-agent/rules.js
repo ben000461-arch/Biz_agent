@@ -15,7 +15,7 @@
 export const APPROVAL = ['small', 'task', 'every'];
 export const NEVER = ['money', 'send', 'delete'];
 export const MAX_SITES = 100;
-export const GOOGLE_STEPS = new Set(['gmail_draft', 'calendar_add']); // run by the agent server with the person's own Google
+export const GOOGLE_STEPS = new Set(['gmail_draft', 'calendar_add', 'sheets_write']); // run by the agent server with the person's own Google
 
 export function defaultRules() {
   return { sites: { mode: 'any', allow: [], block: [] }, approval: 'small', never: { money: true, send: false, delete: false }, google: true, screen: true };
@@ -116,7 +116,7 @@ export function applyRules(rules, steps) {
       const why = target ? siteProblem(rules, target) : '';
       if (why) { removed.push(why); continue; }
     }
-    if (GOOGLE_STEPS.has(st.do) && rules.google === false) { removed.push('Your office’s rules don’t let Agent use Google accounts.'); continue; }
+    if (GOOGLE_STEPS.has(st.do) && st.kind !== 'browser' && rules.google === false) { removed.push('Your office’s rules don’t let Agent use Google accounts.'); continue; }
     const hit = [...stepKinds(st)].find((k) => rules.never[k]);
     if (hit) { removed.push(`Your office’s rules don’t let Agent ${NEVER_SAY[hit]} (“${String(st.label || '').slice(0, 60)}”).`); continue; }
     kept.push(st);

@@ -80,7 +80,7 @@ export function createPersonal({
   const qSlot = () => `personal_q:${dayKey(now())}`;
   function check(chatId, planKey, { ownAI = false } = {}) {
     if (!isPersonalPlan(planKey) || ownAI) return { ok: true };
-    if (readCount(String(chatId), qSlot()) >= questionsDaily) return { ok: false, status: 429, error: 'daily_questions', message: `You’ve reached today’s ${questionsDaily} requests on co|op’s AI. They reset tomorrow, or add your own AI key on your dashboard (Rules page) to keep going.` };
+    if (readCount(String(chatId), qSlot()) >= questionsDaily) return { ok: false, status: 429, error: 'daily_questions', message: `You’ve reached today’s ${questionsDaily} requests on co|op’s AI. They reset tomorrow, or add your own AI key in your dashboard (Settings → API) to keep going.` };
     return { ok: true };
   }
   // After the AI answered. steps: how many page steps the plan has. -> { ok: true } | { ok: false, message }
@@ -97,11 +97,11 @@ export function createPersonal({
       bump(id, daySlot()); return { ok: true };
     }
     if (planKey === 'personal_plus') {
-      if (readCount(id, plusSlot()) >= plusTasks) return { ok: false, error: 'plus_used', message: `You’ve used this month’s ${plusTasks} included tasks. They reset next month, or add your own AI key on your dashboard to keep going now. Questions are still free.` };
+      if (readCount(id, plusSlot()) >= plusTasks) return { ok: false, error: 'plus_used', message: `You’ve used this month’s ${plusTasks} included tasks. They reset next month, or add your own AI key in your dashboard (Settings → API) to keep going now. Questions are still free.` };
       bump(id, plusSlot()); return { ok: true };
     }
-    if (readCount(id, 'personal_trial') >= trialTasks) return { ok: false, error: 'trial_used', message: `That needs me to click or type on the page, and your ${trialTasks} free tasks are used. Add your own AI key on your dashboard (Rules page), or upgrade to Personal Plus. Questions are still free.` };
-    if (readCount(SERVER, poolSlot()) >= poolPerMonth) return { ok: false, error: 'trial_full', message: 'That needs me to click or type on the page, and free trial tasks are full for this month. You can add your own AI key on your dashboard, or upgrade to Personal Plus. Questions are still free.' };
+    if (readCount(id, 'personal_trial') >= trialTasks) return { ok: false, error: 'trial_used', message: `That needs me to click or type on the page, and your ${trialTasks} free tasks are used. Add your own AI key in your dashboard (Settings → API), or upgrade to Personal Plus. Questions are still free.` };
+    if (readCount(SERVER, poolSlot()) >= poolPerMonth) return { ok: false, error: 'trial_full', message: 'That needs me to click or type on the page, and free trial tasks are full for this month. You can add your own AI key in your dashboard (Settings → API), or upgrade to Personal Plus. Questions are still free.' };
     bump(id, 'personal_trial'); bump(SERVER, poolSlot());
     return { ok: true };
   }

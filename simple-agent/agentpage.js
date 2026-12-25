@@ -113,7 +113,7 @@ export function appTips(host, url = '') {
   const h = String(host || '').toLowerCase(), u = String(url || '');
   if (h === 'mail.google.com') return 'Gmail: to write an email, click "Compose" first, then fill "To recipients", then "Subject", then the "Message Body" (a document). Never click "Send" unless the employee clearly asked to send. A draft saves on its own.';
   if (h === 'docs.google.com' && /\/presentation\//.test(u)) return 'Google Slides: each slide\'s boxes are listed as Text box "...". Write the title in the title box and the rest in the body box. To add a slide, click "New slide" and look again before writing on it. A content slide should have a title box and a body box ("Click to add text"); if a new slide only has a title and subtitle, click "Layout" and pick "Title and body" first. "Speaker notes" are NOT on the slide: only write there if asked. The slide marked "(showing now)" is the one on screen: write on it directly, do not click it. Make exactly as many slides as asked (count the slides listed). To delete a slide: click it, then the "Slide" menu, then "Delete slide". If the box you need is not listed, use "Spot on the slide: title area" or "Spot on the slide: main text area" instead: Agent finds the box there by double-clicking around that part of the slide.';
-  if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: click the "Name Box", type a cell like B2, press Enter (submit), then type the value into the cell editor.';
+  if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: typing into the grid, the cell editor or the Name Box does NOT save cells, so never write cells that way. Write cells with the "sheets_write" step under GOOGLE. If there is no GOOGLE section, change no cells: say in "say" that they need the newest version of the co|op extension to write in Sheets. Formatting (bold, freeze, sort) is done with the menus and toolbar.';
   if (h === 'docs.google.com' && /\/document\//.test(u)) return 'Google Docs: the page is one document. Add with "fill", rewrite with "replace", answer at a spot with "insert".';
   if (/(^|\.)outlook\.(office|live)\.com$/.test(h)) return 'Outlook: click "New mail", fill "To", "Add a subject", then the message body. Never click "Send" unless asked.';
   return '';
@@ -166,7 +166,7 @@ Rules:
 - When asked to WRITE something (a sentence, paragraph, essay, email, reply), compose it yourself and put the finished text in the value.
 - Don't click anything that pays, deletes, submits or sends unless the employee clearly asked for that.
 - At most ${MAX_STEPS} steps, in order. If it can't be done here, return no steps and say why in plain words.
-- "say" is one or two short, plain sentences: what you'll do, or why you can't. Talk like a person: never mention element ids (like "e7"), "listed elements" or other internals.
+- "say" is one or two short, plain sentences: what you'll do, or why you can't. When the answer is a list (emails, events, files, rows), put a short intro first, then each item on its own line starting with "- " (10 at most). Talk like a person: never mention element ids (like "e7"), "listed elements" or other internals.
 - Panels from other sites (listed under "Panels you can't see inside") are walled off. If the task continues in one, do the steps up to it, then in "say" tell the employee the one thing to do there themselves (for example: "I've opened Google Images: search 'dog' and click the one you want."), and stop.
 
 Looking again: you always get a fresh look after any click, so end your steps with the click and set "more": true if there's more to do after it. Some tasks need a look at the page after a step (a menu or dialog opens and shows new choices). Then plan only the steps up to that point and set "more": true; you'll get the updated page and can continue. ${last ? 'This is the LAST look: finish now or explain what is left, and set "more": false.' : `This is look ${round} of at most ${MAX_ROUNDS}.`}
@@ -178,14 +178,15 @@ Documents and editors (kind "document": a Google Doc, an email body, a notes edi
 - "clear" deletes everything. "undo" takes back your last change ("value": "all" to undo every change you made, back to the original).
 - Slides and other editors can have several text boxes, each listed as its own document (for example 'Text box "Click to add title"'). Write into the right one; a box showing "Click to add..." is empty.
 - Write the REAL content they asked for, about their topic (a deck about dogs and cats gets real titles and real points about dogs and cats). Never type placeholder text like "Slide 1 Title", "Subtitle here" or "Speaker notes here".
-- When the whole task is finished, return no steps, "more": false, and say what you did. Before saying it's finished, check the page text: is every part they asked for really there (every slide, every section, with real content)? If not, keep going.
+- When the whole task is finished, return no steps, "more": false, and say what you did and what came of it. After a search, say how many results the page shows and name the newest or best match; if there are none, say so.
+- Your notes in this chat may say you couldn't read back text you wrote. Look for it on the page first, and never write the same text twice. Before saying it's finished, check the page text: is every part they asked for really there (every slide, every section, with real content)? If not, keep going.
 - Don't ask the employee for content you can write yourself. "Add the history of Pagani" means YOU write a short history of Pagani.
 - Text format: a line "# Title" is the title, "## Heading" a heading, a blank line between paragraphs. Never run paragraphs together.
 - Style (optional, on fill/replace): "style": {"font": "Times New Roman", "size": 12, "spacing": "single"|"1.5"|"double", "indent": true|false (first-line indent), "align": "left"|"center"|"right"|"justify"}.
 - New text automatically matches the document's current style. Only give a style when they ask for a different look, and then keep it the same for every paragraph.
 - To change how existing text looks (font, spacing, remove or add indents), "replace" it with exactly the same text plus the new style. Don't click toolbar formatting buttons for that: nothing is selected, so they do nothing.
 
-${google ? `\n${google}\n\n` : ''}Respond ONLY with JSON: {"say": string, "more": boolean, "steps": [{"do": "fill"|"insert"|"submit"|"replace"|"clear"|"undo"|"select"|"check"|"uncheck"|"click"${google ? '|"gmail_draft"|"calendar_add"' : ''}, "id": string, "value": string|null, "find": string|null, "swap": boolean|null, "style": object|null${google ? ', "to": string|null, "subject": string|null, "start": string|null, "end": string|null' : ''}}]}`;
+${google ? `\n${google}\n\n` : ''}Respond ONLY with JSON: {"say": string, "more": boolean, "steps": [{"do": "fill"|"insert"|"submit"|"replace"|"clear"|"undo"|"select"|"check"|"uncheck"|"click"${google ? '|"gmail_draft"|"calendar_add"|"sheets_write"' : ''}, "id": string, "value": string|null, "find": string|null, "swap": boolean|null, "style": object|null${google ? ', "to": string|null, "subject": string|null, "start": string|null, "end": string|null, "range": string|null, "values": array|null, "tab": string|null' : ''}}]}`;
   // fit the page into the budget: shorter page text first, then fewer (least useful) items
   let text = clip(snapshot.text || '', budget.text);
   let shown = lines.length;
@@ -228,7 +229,7 @@ export function safeUrl(v) {
   return u;
 }
 
-// google = { tz, now } when this person's own Google is connected and the office allows it; otherwise Google
+// google = { tz, now, sheet } (sheet = the Google Sheet open on the page, or null) when this person's own Google is connected and the office allows it; otherwise Google
 // steps are dropped like any unknown action.
 export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
   const byId = new Map(snapshot.elements.map((e) => [e.id, e]));
@@ -302,7 +303,7 @@ export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
   }
   const auto = steps.length > 0 && steps.length <= AUTO_MAX_STEPS && steps.every((st) => {
     if (st.do === 'open' || st.do === 'switch') return true; // just looking at another page; nothing changes
-    if (st.kind === 'google') return false; // saving to their Gmail or calendar always waits for Approve
+    if (st.kind === 'google' || st.kind === 'browser') return false; // their email, calendar and Sheets cells always wait for Approve
     const el = byId.get(st.id);
     if (st.do === 'fill') return el.kind === 'document' || !el.value;
     if (st.do === 'insert') return !st.swap || /_{3,}/.test(st.find); // adding next to text, or filling a blank line
@@ -313,11 +314,11 @@ export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
     return st.do === 'select' || st.do === 'check' || st.do === 'uncheck';
   });
   const lastStep = steps[steps.length - 1];
-  const endsWithClick = steps.length > 0 && (lastStep.do === 'open' || lastStep.do === 'switch' || (lastStep.do === 'click' && !byId.get(lastStep.id)?.search));
+  const endsWithClick = steps.length > 0 && (lastStep.do === 'open' || lastStep.do === 'switch' || lastStep.do === 'submit' || (lastStep.do === 'click' && !byId.get(lastStep.id)?.search));
   const more = (data?.more === true || cutAfterClick || endsWithClick) && steps.length > 0 && round < MAX_ROUNDS;
   // math that doesn't add up is flagged and never runs on its own
   const mathWarnings = steps.flatMap((st) => checkMath(st.value).map((m) => `Check this math in "${st.label}": ${m}`)).slice(0, 5);
-  const say = clip(data?.say, 400).trim() || (steps.length ? `I'll do ${steps.length} step${steps.length === 1 ? '' : 's'} on this page.` : "I couldn't find a way to do that on this page.");
+  const say = clip(data?.say, 1200).replace(/\n{3,}/g, '\n\n').trim() || (steps.length ? `I'll do ${steps.length} step${steps.length === 1 ? '' : 's'} on this page.` : "I couldn't find a way to do that on this page.");
   return { say, steps, dropped, auto: auto && !mathWarnings.length, more, mathWarnings };
 }
 

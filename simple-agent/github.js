@@ -125,12 +125,16 @@ export function createGitHub({ appId, slug, clientId, clientSecret, privateKey, 
     redirectUri,
     appUrl: `${WEB}/apps/${slug}`,
 
-    startInstall(chatId) {
+    // back = where to send them afterwards ('office' = the Office dashboard; otherwise the chat is told)
+    startInstall(chatId, { back = '' } = {}) {
       for (const [s, v] of pending) if (Date.now() > v.expires) pending.delete(s);
       const state = crypto.randomBytes(16).toString('hex');
-      pending.set(state, { chatId: String(chatId), expires: Date.now() + STATE_TTL });
+      pending.set(state, { chatId: String(chatId), back: back === 'office' ? 'office' : '', expires: Date.now() + STATE_TTL });
       return `${WEB}/apps/${slug}/installations/new?state=${state}`;
     },
+
+    peekBack(state) { const e = pending.get(String(state)); return e && Date.now() <= e.expires ? e.back : ''; },
+    dropState(state) { pending.delete(String(state)); },
 
     // Callback: GitHub sends code + installation_id + state. We check the
     // person who just approved really has access to that installation, so no
@@ -165,6 +169,7 @@ export function createGitHub({ appId, slug, clientId, clientSecret, privateKey, 
     },
 
     isConnected: (chatId) => Boolean(vault.get(chatId, 'github')),
+    connectedAccount: (chatId) => vault.status(chatId).find((c) => c.provider === 'github')?.label || null,
 
     // Uninstalls the app on GitHub so access really ends, then forgets it.
     async disconnect(chatId) {

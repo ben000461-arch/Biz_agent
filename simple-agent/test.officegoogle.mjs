@@ -1,5 +1,5 @@
 // Office Google steps: checking Gmail-draft and calendar steps, the planner text, and the office switch.
-import { cleanGoogleStep, parseLocal, wantsCalendar, googlePrompt, googleKey, whenText } from './officegoogle.js';
+import { cleanGoogleStep, parseLocal, wantsCalendar, googlePrompt, googleKey, whenText, cleanCells, sheetFromUrl } from './officegoogle.js';
 import { checkPlan, planPrompt } from './agentpage.js';
 import { cleanRules, readRules, applyRules, defaultRules } from './rules.js';
 
@@ -77,6 +77,23 @@ const r1 = applyRules({ ...defaultRules(), google: false }, on.steps);
 check('rules off: Google steps taken out with a plain reason', r1.steps.length === 0 && r1.removed.some((x) => /don’t let Agent use Google/.test(x)));
 const r2 = applyRules({ ...defaultRules(), never: { money: true, send: true, delete: true } }, on.steps);
 check('a draft isn’t "sending": kept even when sending is never allowed', r2.steps.length === 2, r2);
+
+// ---- nothing connected: the same steps, in the person's own browser
+{
+  const SH = { id: 'A'.repeat(30), gid: '0' }, via = { tz: TZ, now: NOW, sheet: SH, via: 'browser' };
+  const p = checkPlan({ ...data, steps: [...data.steps, { do: 'sheets_write', range: 'A1', values: [['Client', 'Date']] }] }, snap, 1, { google: via });
+  check('browser: all three steps kept, marked to run in the browser', p.steps.length === 3 && p.steps.every((s) => s.kind === 'browser'), p);
+  check('browser: they still wait for Approve', p.auto === false);
+  check('browser: labels say "open", not "save"', /^Open a new email/.test(p.steps[0].label) && /^Open a new calendar event/.test(p.steps[1].label), p.steps.map((s) => s.label));
+  check('browser: the event link is Google’s own page with UTC times', /^https:\/\/calendar\.google\.com\/calendar\/render\?action=TEMPLATE&text=Call&dates=\d{8}T\d{6}Z\/\d{8}T\d{6}Z$/.test(p.steps[1].link), p.steps[1].link);
+  check('browser: the Google-accounts rule doesn’t block it', applyRules({ ...defaultRules(), google: false }, p.steps).steps.length === 3);
+  const long = checkPlan({ steps: [{ do: 'gmail_draft', to: 'a@b.com', subject: 'x', value: 'word '.repeat(2000) }] }, snap, 1, { google: via });
+  check('browser: an email too long for a link is refused with a reason', long.steps.length === 0 && /too long/.test(long.dropped.join()));
+  const gpB = googlePrompt({ tz: TZ, now: NOW, sheet: SH, cells: cleanCells({ tab: 'Sheet1', rows: [['Client', '123-45-6789']] }, (x) => x.replace(/\d{3}-\d\d-\d{4}/, '[hidden]')), via: 'browser' });
+  check('browser prompt: never asks to connect, knows the cells, hides private numbers', /never ask them to connect/.test(gpB) && /A=Client/.test(gpB) && !/6789/.test(gpB));
+  check('cells: junk is "unavailable"', cleanCells(null) === 'unavailable' && cleanCells({ rows: 'x' }) === 'unavailable');
+  check('a Sheet opened as a second Google account is recognised', sheetFromUrl(`https://docs.google.com/spreadsheets/u/1/d/${SH.id}/edit#gid=7`)?.gid === '7');
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

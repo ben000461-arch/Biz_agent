@@ -229,12 +229,12 @@ const json = (res, code, body) => { res.statusCode = code; res.setHeader('conten
 const EXT = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 
 const tg = http.createServer(async (req, res) => { await readBody(req); json(res, 200, { ok: true, result: { username: 'TestBot' } }); });
-const prompts = [];
+const prompts = [], systems = [];
 let modelMode = 'plan';
 const ollama = http.createServer(async (req, res) => {
   const body = JSON.parse(await readBody(req));
   const user = body.messages[body.messages.length - 1].content;
-  prompts.push(user);
+  prompts.push(user); systems.push(String(body.messages[0]?.content || ''));
   if (modelMode === 'down') { res.statusCode = 500; return res.end('{}'); }
   if (modelMode === 'math') return json(res, 200, { message: { content: JSON.stringify({ say: 'Notes.', steps: [{ do: 'fill', id: 'e2', value: '10 + 5 = 16' }] }) } });
   const out = { say: 'I’ll fill in the client details.', steps: [{ do: 'fill', id: 'e1', value: 'Maria Lopez' }, { do: 'fill', id: 'e77', value: 'ghost' }, { do: 'click', id: 'e5' }] };
@@ -298,6 +298,12 @@ try {
   check('only real steps survive (the ghost element is dropped)', r.body.steps.map((s) => s.id).join() === 'e1,e5' && r.body.dropped === 1, JSON.stringify(r.body.steps));
   check('the model never saw the SSN or card number', prompts.length > 0 && prompts.every((p) => !/123-45-6789|4111 1111/.test(p)));
   check('works from the extension origin (CORS)', r.acao === EXT);
+  systems.length = 0;
+  r = await call('/web/agent/plan', { body: { request: 'write an email', page: PAGE, browserSteps: true, tz: 'America/New_York' } });
+  check('a new extension gets the no-connection steps, in its own time zone', r.status === 200 && systems.some((p) => /never ask them to connect/.test(p) && /America\/New_York/.test(p)));
+  systems.length = 0;
+  await call('/web/agent/plan', { body: { request: 'write an email', page: PAGE } });
+  check('an older extension isn’t offered steps it can’t run', systems.length > 0 && !systems.some((p) => /gmail_draft/.test(p)));
   prompts.length = 0;
   r = await call('/web/agent/plan', { body: { request: 'how about now', page: PAGE, history: [{ who: 'you', text: 'write about cars' }, { who: 'agent', text: 'No text box found.' }] } });
   r = await call('/web/agent/plan', { body: { request: 'x', page: PAGE, round: 99 } });
