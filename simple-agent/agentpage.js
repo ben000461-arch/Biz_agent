@@ -112,8 +112,13 @@ export const PROMPT_BUDGET = { text: 2500, user: 9000 }; // characters (about 4 
 export function appTips(host, url = '') {
   const h = String(host || '').toLowerCase(), u = String(url || '');
   if (h === 'mail.google.com') return 'Gmail: to write an email, click "Compose" first, then fill "To recipients", then "Subject", then the "Message Body" (a document). Never click "Send" unless the employee clearly asked to send. A draft saves on its own.';
+  // the Docs, Sheets and Slides home pages: their "Blank" tiles ignore clicks, so open a new file by its address
+  const home = h === 'docs.google.com' && !/\/d\//.test(u) && u.match(/\/(document|spreadsheets|presentation)\//);
+  if (home) return `This is the list of files, not a file. To make a new one, don't click "Blank": use {"do":"open","value":"https://docs.google.com/${home[1]}/create"} as your last step with "more": true. It opens in a new tab; then name it (fill "Rename", then submit) and write in it there.`;
   if (h === 'docs.google.com' && /\/presentation\//.test(u)) return 'Google Slides: each slide\'s boxes are listed as Text box "...". Write the title in the title box and the rest in the body box. To add a slide, click "New slide" and look again before writing on it. A content slide should have a title box and a body box ("Click to add text"); if a new slide only has a title and subtitle, click "Layout" and pick "Title and body" first. "Speaker notes" are NOT on the slide: only write there if asked. The slide marked "(showing now)" is the one on screen: write on it directly, do not click it. Make exactly as many slides as asked (count the slides listed). To delete a slide: click it, then the "Slide" menu, then "Delete slide". If the box you need is not listed, use "Spot on the slide: title area" or "Spot on the slide: main text area" instead: Agent finds the box there by double-clicking around that part of the slide.';
   if (h === 'docs.google.com' && /\/spreadsheets\//.test(u)) return 'Google Sheets: typing into the grid, the cell editor or the Name Box does NOT save cells, so never write cells that way (the Name Box is only for selecting a range). Write cells with the "sheets_write" step under GOOGLE. If there is no GOOGLE section, change no cells: say in "say" that they need the newest version of the co|op extension to write in Sheets. Formatting (bold, freeze, sort) is done with the menus and toolbar.';
+  if (h === 'calendar.google.com') return 'Google Calendar: you only see the calendars that are ticked and the days on screen. When you say what is on their calendar, and one of "My calendars" is unticked, add in a few words that you can\'t see it (name it). Never say an event was or wasn\'t saved unless you can see it.';
+  if (h === 'drive.google.com') return 'Google Drive: to make a new Google Doc, Sheet or Slides file, use "open" with https://docs.google.com/document/create, https://docs.google.com/spreadsheets/create or https://docs.google.com/presentation/create, then name it there.';
   if (h === 'docs.google.com' && /\/document\//.test(u)) return 'Google Docs: the page is one document. Add with "fill", rewrite with "replace", answer at a spot with "insert".';
   if (/(^|\.)outlook\.(office|live)\.com$/.test(h)) return 'Outlook: click "New mail", fill "To", "Add a subject", then the message body. Never click "Send" unless asked.';
   return '';
@@ -166,7 +171,7 @@ Rules:
 - When asked to WRITE something (a sentence, paragraph, essay, email, reply), compose it yourself and put the finished text in the value.
 - Don't click anything that pays, deletes, submits or sends unless the employee clearly asked for that.
 - At most ${MAX_STEPS} steps, in order. If it can't be done here, return no steps and say why in plain words.
-- "say" is one or two short, plain sentences: what you'll do, or why you can't. When the answer is a list (emails, events, files, rows), put a short intro first, then each item on its own line starting with "- " (10 at most). Talk like a person: never mention element ids (like "e7"), "listed elements" or other internals.
+- "say" is one or two short, plain sentences: what you'll do, or why you can't. Steps haven't happened yet when they read it, so start with "I'll" ("I'll delete the draft", not "I'm deleting" or "I deleted"). When the answer is a list (emails, events, files, rows), put a short intro first, then each item on its own line starting with "- " (10 at most). Talk like a person: never mention element ids (like "e7"), "listed elements" or other internals.
 - Panels from other sites (listed under "Panels you can't see inside") are walled off. If the task continues in one, do the steps up to it, then in "say" tell the employee the one thing to do there themselves (for example: "I've opened Google Images: search 'dog' and click the one you want."), and stop.
 
 Looking again: you always get a fresh look after any click, so end your steps with the click and set "more": true if there's more to do after it. Some tasks need a look at the page after a step (a menu or dialog opens and shows new choices). Then plan only the steps up to that point and set "more": true; you'll get the updated page and can continue. ${last ? 'This is the LAST look: finish now or explain what is left, and set "more": false.' : `This is look ${round} of at most ${MAX_ROUNDS}.`}
@@ -175,6 +180,9 @@ Documents and editors (kind "document": a Google Doc, an email body, a notes edi
 - "fill" ADDS your text where the cursor is (or at the end). Use it to add something new, and for "expand", "continue", "keep going", "add more".
 - "replace" swaps the WHOLE document for your text. Use it only when they ask to change what's there: rewrite, shorten, fix, reformat, or turn it into something else. Include everything that should stay.
 - "insert" writes your text AT A SPOT in the document: "find" is text that's in the document now, copied exactly and unique (a question's last words, or a blank like "a. ________"). Your text goes right after it; with "swap": true it replaces it (use that to fill in blanks). Use this to answer questions where they are, one step per answer. Keep inserted text short (one line).
+- "insert" stays on the SAME LINE as "find". So NEVER insert after a title or heading: your text would become part of the heading. To add text under headings, use "replace" with the whole document (every heading as "## Heading", its text as its own paragraph below, everything else kept). If the document is long or has tables or pictures, don't: "fill" the new text at the cursor or say where you'd put it.
+- To rewrite ONE sentence or paragraph and leave the rest alone, use "insert" with "swap": true: "find" is that whole paragraph copied exactly, "value" is the new version. Don't use "replace" for that.
+- If they paste text and don't say what to do with it, and a document is open, don't guess: ask in "say" what they'd like done with it.
 - "clear" deletes everything. "undo" takes back your last change ("value": "all" to undo every change you made, back to the original).
 - Slides and other editors can have several text boxes, each listed as its own document (for example 'Text box "Click to add title"'). Write into the right one; a box showing "Click to add..." is empty.
 - Write the REAL content they asked for, about their topic (a deck about dogs and cats gets real titles and real points about dogs and cats). Never type placeholder text like "Slide 1 Title", "Subtitle here" or "Speaker notes here".
@@ -267,10 +275,13 @@ export function checkPlan(data, snapshot, round = 1, { google = null } = {}) {
     }
     if (action === 'undo') step.value = s.value === 'all' ? 'all' : 'last';
     if (action === 'insert') {
-      const find = clip(s.find, 300).trim();
+      const rawFind = String(s.find ?? '').trim(), room = s.swap === true ? 2000 : 300;
+      // never cut the text to replace short: only its first part would be swapped and the rest left behind
+      if (s.swap === true && (rawFind.length > room || String(s.value ?? '').trim().length > 3000)) { dropped.push('that paragraph is too long to rewrite in one go'); continue; }
+      const find = clip(rawFind, room).trim();
       if (!find || s.value == null || !String(s.value).trim()) { dropped.push(`nothing to insert or no spot for "${el.label}"`); continue; }
       step.find = find;
-      step.value = clip(String(s.value).replace(/\s*\n\s*/g, ' '), 1000).trim(); // one line: it goes inside existing text
+      step.value = clip(String(s.value).replace(/\s*\n\s*/g, ' '), s.swap === true ? 3000 : 1000).trim(); // one line: it goes inside existing text
       if (s.swap === true) step.swap = true;
     }
     if (action === 'select') {
