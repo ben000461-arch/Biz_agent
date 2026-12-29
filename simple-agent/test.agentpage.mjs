@@ -117,6 +117,11 @@ console.log('\n[unit]');
     { do: 'insert', id: 'e1', find: 'Name: ____', value: 'x\ny', swap: true },
     { do: 'insert', id: 'e1', find: '', value: 'x' }, { do: 'insert', id: 'e2', find: 'x', value: 'y' }] }, docs.snapshot);
   check('insert needs a spot and text, documents only', ins.steps.length === 3 && ins.dropped.length === 2, JSON.stringify(ins.dropped));
+  const long = 'They were upset. '.repeat(40).trim();
+  const lw = checkPlan({ steps: [{ do: 'insert', id: 'e1', find: long, value: 'Shorter.', swap: true }] }, docs.snapshot);
+  check('rewriting a long paragraph swaps all of it, never just the start', lw.steps[0]?.find === long);
+  check('a paragraph too long to swap is refused, not cut', checkPlan({ steps: [{ do: 'insert', id: 'e1', find: 'x '.repeat(1500), value: 'y', swap: true }] }, docs.snapshot).steps.length === 0);
+  check('the prompt never inserts into a heading', /NEVER insert after a title or heading/.test(planPrompt(docs.snapshot, 'x').system));
   check('inserted text is one line', ins.steps[2].value === 'x y');
   check('adding after text or filling a blank runs on its own', checkPlan({ steps: [ins.steps[0], ins.steps[1]] }, docs.snapshot).auto === true);
   check('swapping real text (not a blank) asks first', checkPlan({ steps: [{ do: 'insert', id: 'e1', find: 'Cars use engines.', value: 'Bikes', swap: true }] }, docs.snapshot).auto === false);
@@ -146,6 +151,7 @@ console.log('\n[unit]');
   check('a failed try is told to the model, masked, with "try another way"', /YOUR LAST TRY DIDN'T WORK: Fill "Email"/.test(fp) && /Try another way/.test(fp) && !/123-45-6789/.test(fp));
   check('no failure, no failure line', !/LAST TRY/.test(planPrompt(c.snapshot, 'x').user));
   check('Gmail and Slides get their own tips; other sites none', /click "Compose" first/.test(appTips('mail.google.com')) && /title box/.test(appTips('docs.google.com', 'https://docs.google.com/presentation/d/x/edit')) && appTips('example.com') === '');
+  check('Docs home page: new files are opened by address', /document\/create/.test(appTips('docs.google.com', 'https://docs.google.com/document/u/0/')) && /spreadsheets\/create/.test(appTips('docs.google.com', 'https://docs.google.com/spreadsheets/u/0/')) && /the page is one document/.test(appTips('docs.google.com', 'https://docs.google.com/document/u/0/d/abc/edit')) && /sheets_write/.test(appTips('docs.google.com', 'https://docs.google.com/spreadsheets/d/abc/edit')));
   const gm = cleanSnapshot({ url: 'https://mail.google.com/mail/u/0/', title: 'Inbox', text: '', elements: [{ id: 'e1', kind: 'button', label: 'Compose' }] }).snapshot;
   check('tips are in the prompt on that site', /Tips for this app: Gmail/.test(planPrompt(gm, 'x', [], 1, { url: 'https://mail.google.com/mail/u/0/' }).user));
 
