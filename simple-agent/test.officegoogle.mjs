@@ -91,6 +91,7 @@ check('a draft isn’t "sending": kept even when sending is never allowed', r2.s
   check('browser: an email too long for a link is refused with a reason', long.steps.length === 0 && /too long/.test(long.dropped.join()));
   const gpB = googlePrompt({ tz: TZ, now: NOW, sheet: SH, cells: cleanCells({ tab: 'Sheet1', rows: [['Client', '123-45-6789']] }, (x) => x.replace(/\d{3}-\d\d-\d{4}/, '[hidden]')), via: 'browser' });
   check('browser prompt: never asks to connect, knows the cells, hides private numbers', /never ask them to connect/.test(gpB) && /A=Client/.test(gpB) && !/6789/.test(gpB));
+  check('browser prompt: sorts with the menus, never by retyping rows', /NEVER sort, move or reorder/.test(gpB) && /Sort range/.test(gpB));
   check('cells: junk is "unavailable"', cleanCells(null) === 'unavailable' && cleanCells({ rows: 'x' }) === 'unavailable');
   check('a Sheet opened as a second Google account is recognised', sheetFromUrl(`https://docs.google.com/spreadsheets/u/1/d/${SH.id}/edit#gid=7`)?.gid === '7');
 }
