@@ -1,5 +1,5 @@
 // Office Google steps: checking Gmail-draft and calendar steps, the planner text, and the office switch.
-import { cleanGoogleStep, parseLocal, wantsCalendar, googlePrompt, googleKey, whenText, cleanCells, sheetFromUrl } from './officegoogle.js';
+import { cleanGoogleStep, outlookFromUrl, parseLocal, wantsCalendar, googlePrompt, googleKey, whenText, cleanCells, sheetFromUrl } from './officegoogle.js';
 import { checkPlan, planPrompt } from './agentpage.js';
 import { cleanRules, readRules, applyRules, defaultRules } from './rules.js';
 
@@ -91,6 +91,26 @@ check('a draft isn’t "sending": kept even when sending is never allowed', r2.s
   check('browser: an email too long for a link is refused with a reason', long.steps.length === 0 && /too long/.test(long.dropped.join()));
   const gpB = googlePrompt({ tz: TZ, now: NOW, sheet: SH, cells: cleanCells({ tab: 'Sheet1', rows: [['Client', '123-45-6789']] }, (x) => x.replace(/\d{3}-\d\d-\d{4}/, '[hidden]')), via: 'browser' });
   check('browser prompt: never asks to connect, knows the cells, hides private numbers', /never ask them to connect/.test(gpB) && /A=Client/.test(gpB) && !/6789/.test(gpB));
+  const xl = { now: new Date(), tz: 'UTC', sheet: null, via: 'browser', excel: true }, xs = { do: 'excel_write', range: 'A1', values: [['Client', 'Amount'], ['Acme', 1200]] };
+  const x1 = cleanGoogleStep(xs, xl).step;
+  check('Excel: a clean step for the browser', x1?.do === 'excel_write' && x1.kind === 'browser' && x1.range === 'A1:B2' && /Excel workbook, A1:B2/.test(x1.label) && !('sheet' in x1));
+  check('Excel: "sheets_write" on an Excel page means Excel', cleanGoogleStep({ ...xs, do: 'sheets_write' }, xl).step?.do === 'excel_write');
+  check('Excel: refused when no workbook is open', /open the Excel workbook/.test(cleanGoogleStep(xs, { ...xl, excel: null }).error || ''));
+  check('Excel: another tab is refused, not guessed', /only write on the sheet/.test(cleanGoogleStep({ ...xs, tab: 'Q4' }, xl).error || ''));
+  check('Excel prompt only on Excel pages', /excel_write/.test(googlePrompt({ tz: 'UTC', via: 'browser', excel: { at: 'A1', value: '' } })) && !/excel_write/.test(googlePrompt({ tz: 'UTC', via: 'browser' })));
+  const ol = { now: new Date('2026-12-30T05:30:00Z'), tz: 'America/Los_Angeles', sheet: null, via: 'browser', outlook: 'https://outlook.office.com' };
+  const oe = cleanGoogleStep({ do: 'calendar_add', value: 'Closing review', start: '2027-01-01T10:00', end: '2027-01-01T11:00' }, ol).step;
+  check('Outlook event: right day and time, filled in', oe?.link.startsWith('https://outlook.office.com/calendar/0/deeplink/compose?') && oe.link.includes(encodeURIComponent('2027-01-01T18:00:00+00:00')) && /Closing%20review/.test(oe.link) && /Outlook event/.test(oe.label));
+  check('Outlook pages are told apart', outlookFromUrl('https://outlook.live.com/mail/') === 'https://outlook.live.com' && outlookFromUrl('https://outlook.cloud.microsoft/calendar/view/month') === 'https://outlook.office.com' && outlookFromUrl('https://evil.test/outlook.live.com') === null);
+  check('Outlook email opens in Outlook', cleanGoogleStep({ do: 'gmail_draft', to: 'a@b.com', subject: 'Hi', value: 'x' }, ol).step?.outlook === 'https://outlook.office.com');
+  const wd = { now: new Date(), tz: 'UTC', sheet: null, via: 'browser', word: { pages: 1, paras: [{ t: 'We recieve it. We like it.', k: 'normal' }] } };
+  const ww = cleanGoogleStep({ do: 'word_write', blocks: [{ style: 'title', text: 'Client checklist' }, { style: 'evil', text: 'Hi\nthere' }, { text: ' ' }] }, wd).step;
+  check('Word: clean paragraphs', ww?.kind === 'browser' && ww.blocks.length === 2 && ww.blocks[1].style === 'normal' && ww.blocks[1].text === 'Hi there');
+  const we = cleanGoogleStep({ do: 'word_edit', edits: [{ p: 1, find: 'recieve', value: 'receive' }] }, wd).step;
+  check('Word: an edit shows both versions and finds its paragraph', we?.edits[0].p === 0 && /recieve.*receive/.test(we.label));
+  check('Word: text that isn’t there, or is there twice, is refused', /isn’t in the document/.test(cleanGoogleStep({ do: 'word_edit', edits: [{ p: 1, find: 'zebra', value: 'x' }] }, wd).error || '') && /more than once/.test(cleanGoogleStep({ do: 'word_edit', edits: [{ p: 1, find: 'We', value: 'x' }] }, wd).error || ''));
+  check('Word: refused when no document is open', /open the Word document/.test(cleanGoogleStep({ do: 'word_write', blocks: [{ text: 'x' }] }, { ...wd, word: null }).error || ''));
+  check('Word prompt shows the text, only on Word pages', /1 \[normal\]: We recieve/.test(googlePrompt({ tz: 'UTC', via: 'browser', word: wd.word })) && !/word_write/.test(googlePrompt({ tz: 'UTC', via: 'browser' })));
   check('browser prompt: sorts with the menus, never by retyping rows', /NEVER sort, move or reorder/.test(gpB) && /Sort range/.test(gpB));
   check('cells: junk is "unavailable"', cleanCells(null) === 'unavailable' && cleanCells({ rows: 'x' }) === 'unavailable');
   check('a Sheet opened as a second Google account is recognised', sheetFromUrl(`https://docs.google.com/spreadsheets/u/1/d/${SH.id}/edit#gid=7`)?.gid === '7');
