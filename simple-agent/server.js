@@ -41,7 +41,7 @@ import { createLogger } from './logger.js';
 import { createAlerts, redact } from './alerts.js';
 import { createAccounts } from './account.js';
 import { createNotes } from './notes.js';
-import { maskSensitive, cleanSnapshot, cleanHistory, cleanShot, cleanFailure, planPrompt, checkPlan, MAX_ROUNDS } from './agentpage.js';
+import { maskSensitive, cleanTables, cleanKept, keepFrom, carryKeep, cleanSnapshot, cleanHistory, cleanShot, cleanFailure, planPrompt, checkPlan, MAX_ROUNDS } from './agentpage.js';
 import { createLinker } from './linker.js';
 import { createSignups, shortId } from './signups.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -62,7 +62,7 @@ import { mountWebApi } from './webapi.js';
 import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
-import { cleanCells, draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl } from './officegoogle.js';
+import { cleanCells, draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl, outlookFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
 import { cleanAskTurns, askPrompt } from './officeask.js';
 
@@ -2638,6 +2638,11 @@ const ASK_WINDOW_MS = 10 * 60_000, ASK_PER_WINDOW = 30;
 const askHits = new Map();
 setInterval(() => { const t = Date.now(); for (const [k, v] of askHits) if (!v.some((x) => t - x < ASK_WINDOW_MS)) askHits.delete(k); }, ASK_WINDOW_MS).unref?.();
 
+// the extension says an Excel workbook is open on the page -> { at, value } of its selected cell, or null
+const excelOn = (b) => (b?.browserSteps === true && b?.cells?.app === 'excel' ? { at: /^[A-Z]{1,3}\d{1,7}$/.test(String(b.cells.at || '')) ? b.cells.at : '', value: maskSensitive(String(b.cells.value || '').slice(0, 200)) } : null);
+// ...or a Word document: its paragraphs as they are on screen
+const wordOn = (b) => (b?.browserSteps === true && b?.cells?.app === 'word' && Array.isArray(b.cells.paras) ? { pages: Number.parseInt(b.cells.pages, 10) || 1,
+  paras: b.cells.paras.slice(0, 200).map((p) => ({ t: maskSensitive(String(p?.t || '').slice(0, 3000)), k: /^(?:title|heading\d|bullet|number)$/.test(p?.k) ? p.k : 'normal' })) } : null);
 const webOps = {
   // The "Agent" browser extension: plan steps for the page the employee is on (nothing runs until they approve).
   async agentPlan(tenant, b, userId = '') {
@@ -2676,17 +2681,21 @@ const webOps = {
       if (wantsCalendar([request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' '))) {
         try { events = await google.eventsBetween(key, now.toISOString(), new Date(now.getTime() + 7 * 864e5).toISOString(), 40); } catch { events = 'unavailable'; }
       }
-      gtext = googlePrompt({ tz, now, events, email: google.connectedEmail(key) || '', sheet, cells });
+      gtext = googlePrompt({ tz, now, events, email: google.connectedEmail(key) || '', sheet, cells, excel: excelOn(b), word: wordOn(b) });
     }
     // Not connected (the normal case): the same steps run in their own browser, with nothing to authorize. Only for
     // extensions that know how (0.12 and up say so). Sheet cells come from the page they have open.
     if (!gctx && b.browserSteps === true) {
       const now = new Date(), tz = validTz(b.tz) ? String(b.tz) : tenantTz(tenant);
       const sheet = sheetFromUrl(typeof b.page?.url === 'string' ? b.page.url : '');
-      gctx = { tz, now, sheet, via: 'browser' };
-      gtext = googlePrompt({ tz, now, sheet, cells: sheet ? cleanCells(b.cells, maskSensitive) : null, via: 'browser' });
+      const outlook = outlookFromUrl(typeof b.page?.url === 'string' ? b.page.url : '');
+      gctx = { tz, now, sheet, via: 'browser', outlook };
+      gtext = googlePrompt({ tz, now, sheet, cells: sheet ? cleanCells(b.cells, maskSensitive) : null, via: 'browser', excel: excelOn(b), outlook, word: wordOn(b) });
     }
-    const extra = { failure: cleanFailure(b.failure), url: typeof b.page?.url === 'string' ? b.page.url : '', knowledge: facts, google: gtext };
+    if (gctx) gctx.word = wordOn(b);
+    if (gctx && excelOn(b)) gctx.excel = true; // Excel for the web is open (0.13 and up can type into it)
+    const extra = { failure: cleanFailure(b.failure), url: typeof b.page?.url === 'string' ? b.page.url : '', knowledge: facts, google: gtext, tables: cleanTables(b.page?.tables), kept: cleanKept(b.kept) };
+    if (gctx) gctx.kept = extra.kept;
     // With a screenshot and a model that can see, plan from the picture + the list; otherwise (or if that model
     // fails) plan from the list alone, exactly as before. The picture is used for this one call and never kept.
     const shot = rules && rules.screen === false ? null : cleanShot(b.screenshot); // the office said: read the page only
@@ -2731,7 +2740,8 @@ const webOps = {
           : { status: 503, body: { error: 'model', message: "Couldn't reach the AI model right now. Nothing was changed." } };
       }
     }
-    const plan = checkPlan(data, c.snapshot, round, { google: gctx });
+    const plan = checkPlan(data, c.snapshot, round, { google: gctx, kept: extra.kept });
+    const keep = plan.keepRows ? { rows: plan.keepRows } : plan.steps.some((st) => st.do === 'switch' || st.do === 'open' || st.do === 'click') ? carryKeep(keepFrom(data, extra.tables), extra.kept, round) : null;
     // the office's rules: forbidden steps come out, and the approval setting decides what may run on its own
     let ruleNotes = [], askEvery = false;
     if (rules) {
@@ -2749,7 +2759,7 @@ const webOps = {
       if (!ps.ok) { plan.say = ps.message; plan.steps = []; plan.more = false; }
     }
     const warning = [...ruleNotes, ...plan.mathWarnings, ...(warn ? [warn] : [])].join(' ') || undefined;
-    return { body: { say: plan.say, steps: plan.steps, dropped: plan.dropped.length, auto: plan.auto, more: plan.more, round, saw, ...(askEvery ? { askEvery: true } : {}), ...(warning ? { warning } : {}) } };
+    return { body: { say: plan.say, steps: plan.steps, dropped: plan.dropped.length, auto: plan.auto, more: plan.more, round, saw, ...(keep ? { keep } : {}), ...(askEvery ? { askEvery: true } : {}), ...(warning ? { warning } : {}) } };
   },
   // What happened after the plan: approved and done, partly done, or cancelled. Counts only, never page content.
   async agentLog(tenant, b, userId) {
