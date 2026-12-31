@@ -1,6 +1,7 @@
 // "Ask Agent" chat: input cleanup and the prompt (officeask.js), plus the route through the real web router.
 import express from 'express';
-import { cleanAskTurns, askPrompt } from './officeask.js';
+import { cleanAskTurns, askPrompt, taskLines } from './officeask.js';
+import { chatKnowledge } from './knowledge.js';
 import { createOffice } from './office.js';
 import { mountWebApi } from './webapi.js';
 
@@ -29,6 +30,22 @@ const e = askPrompt({ business: 'Acme Dental', owner: false, name: '', facts: ''
 check('employees never see others by name', !e.system.includes('x@y.z') && /this person only/.test(e.system));
 check('no Knowledge: no empty section', !e.system.includes('# The office’s Knowledge'));
 check('conversation goes in the user message', p.user.includes('Person: When are we open?'));
+
+// ---- Knowledge and tasks in the chat
+const files = [{ title: 'inventory.xlsx', body: 'Widgets 40, bolts 900' }, { title: 'strategy.pdf', body: 'Sell to IT providers first.' }];
+let k = chatKnowledge(files, 'whats in our knowlegde and what do you know about and what have you learned');
+check('asking what is in Knowledge shows every file', k.names.length === 2 && k.text.includes('Widgets 40') && k.text.includes('IT providers'), k);
+k = chatKnowledge(files, 'hows it going');
+check('small talk: file names only, no text', k.names.length === 2 && k.text === '');
+check('empty Knowledge is fine', chatKnowledge([], 'what do you know').names.length === 0);
+const T = Date.parse('2026-12-29T21:28:00-08:00');
+const row = (min, o) => ({ ts: new Date(T - min * 60e3).toISOString(), email: 'ben@x.test', site: 'outlook.cloud.microsoft', request: 'what happend', outcome: 'done', approval: 'auto', steps: [], ...o });
+const tl = taskLines([row(0), row(1, { outcome: 'failed', approval: 'approved', steps: [{ what: 'Fill “Start date”', ok: false }] }), row(60, { request: 'sort it', email: 'sam@x.test' })]);
+check('rounds of one task become one line, newest first', tl.length === 2 && tl[0].includes('Start date') && tl[1].includes('sort it'), tl);
+check('task line says when, who, where and what failed', /Dec 29/.test(tl[0]) && tl[0].includes('ben@x.test') && tl[0].includes('outlook') && tl[0].includes('didn’t work: Fill'), tl[0]);
+check('long lists are capped', taskLines(Array.from({ length: 60 }, (_, i) => row(i * 30, { request: 'r' + i + 'x'.repeat(400) }))).join('').length <= 7000);
+const pk = askPrompt({ business: 'co|op', owner: true, facts: '', names: ['inventory.xlsx'], tasks: tl, week: null, turns: [{ role: 'you', text: 'x' }] });
+check('prompt lists files and tasks', pk.system.includes('- inventory.xlsx') && pk.system.includes('# Recent tasks, newest first (whole office)'));
 
 // ---- the route: signed-in office members only, body passed through, errors shaped
 const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;

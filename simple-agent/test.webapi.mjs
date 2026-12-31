@@ -35,7 +35,7 @@ const ollama = http.createServer(async (req, res) => {
   else out = { action: 'chat' };
   json(res, 200, { message: { content: JSON.stringify(out) } });
 });
-const SC = ['https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/calendar.events'];
+const SC = ['https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/spreadsheets'];
 const g = { events: [], items: [], mode: 'ok', posts: [] };
 const google = http.createServer(async (req, res) => {
   const raw = await readBody(req); const url = new URL(req.url, 'http://x');
