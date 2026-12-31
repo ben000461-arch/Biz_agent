@@ -51,3 +51,8 @@ Setup: `render.yaml` at the top of the repo (Starter plan + 1 GB disk at /var/da
 ## Never run the Mac copy and the Render copy at the same time
 Both would answer Telegram and both would write their own copy of the data. The Mac copy is the
 backup plan only: if Render ever has a long outage, stop Render, copy /var/data back, start the Mac.
+
+## First-time setup order (so the Mac and Render never run together)
+1. Create the Render service with TELEGRAM_BOT_TOKEN set to the word: setup. It starts empty and does nothing.
+2. Stop the Mac copy, back up, copy the backup to /var/data, unpack it.
+3. Only then add the real settings on Render, restart, and point api.co-optech.com at it.

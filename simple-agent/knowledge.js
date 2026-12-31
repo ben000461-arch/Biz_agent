@@ -190,6 +190,19 @@ export function pickForPlan(items, query, { chars = LIMITS.planChars, itemChars 
   return out.trim();
 }
 
+export function chatKnowledge(items, query) {
+  const all = items || [];
+  const names = all.slice(0, 60).map((it) => tidy(it.title, LIMITS.title)).filter(Boolean);
+  let text = pickForPlan(all, query);
+  if (!text && /\b(kn?ow\w*|lear\w*|files?|notes?|documents?|docs?|uploaded|about (us|me|our|my))\b/i.test(String(query || ''))) {
+    text = all.slice(0, 12).map((it) => {
+      const b = String(it.body || '').replace(/\s+/g, ' ').trim();
+      return `- ${tidy(it.title, LIMITS.title)}: ${b.length > 500 ? `${b.slice(0, 500)}…` : b || '(no readable text)'}`;
+    }).join('\n');
+  }
+  return { names, text, more: Math.max(0, all.length - names.length) };
+}
+
 export function createKnowledge({ url, key, fetchImpl = globalThis.fetch, timeoutMs = 10000, now = () => Date.now(), cacheMs = 60000, xlsx = null, pdf = null, docx = null, newId = () => crypto.randomUUID() } = {}) {
   const base = String(url || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
   const secret = String(key || '').trim();
@@ -232,6 +245,13 @@ export function createKnowledge({ url, key, fetchImpl = globalThis.fetch, timeou
   async function forPlan(chatId, query) {
     if (!enabled || !CHAT_RE.test(String(chatId ?? ''))) return '';
     try { return pickForPlan(await approved(chatId), query); } catch { return ''; }
+  }
+
+  // For the dashboard chat: every approved item by name, so "what's in our Knowledge?" is always answerable, plus
+  // the text that fits the question. A general question about the Knowledge itself gets the start of each item.
+  async function forChat(chatId, query) {
+    if (!enabled || !CHAT_RE.test(String(chatId ?? ''))) return { names: [], text: '', more: 0 };
+    try { return chatKnowledge(await approved(chatId), query); } catch { return { names: [], text: '', more: 0, failed: true }; }
   }
 
   async function pendingCount(chatId) {
@@ -354,5 +374,5 @@ export function createKnowledge({ url, key, fetchImpl = globalThis.fetch, timeou
     return { buf: r.buf, name: g.row.file_name || 'file' };
   }
 
-  return { enabled, list, read, addNote, addFile, review, remove, download, pendingCount, forPlan, forget, excel: excelOk(xlsx), pdf: !!pdf?.getDocument, word: !!docx?.extractRawText };
+  return { enabled, list, read, addNote, addFile, review, remove, download, pendingCount, forPlan, forChat, forget, excel: excelOk(xlsx), pdf: !!pdf?.getDocument, word: !!docx?.extractRawText };
 }

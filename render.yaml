@@ -17,6 +17,10 @@ services:
       mountPath: /var/data
       sizeGB: 1
     envVars:
+      # Render asks for this one when the service is created. Type the word  setup  : the server starts empty and
+      # does nothing. The real settings go in only after the Mac copy is stopped (see RUNBOOK.md).
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
       # where everything the server saves lives (the persistent disk; survives deploys and restarts)
       - key: TENANTS_FILE
         value: /var/data/data/tenants.json
@@ -31,9 +35,9 @@ services:
       # no Ollama on a cloud server: hosted models only
       - key: OLLAMA_HOST
         value: "off"
-      # Render's load balancer sits in front: read the real visitor address for rate limits
+      # Render sits behind Cloudflare: read the real visitor address from Cloudflare's header for rate limits
       - key: TRUST_PROXY
-        value: "1"
+        value: cloudflare
       - key: TZ
         value: America/Los_Angeles
       - key: NODE_VERSION

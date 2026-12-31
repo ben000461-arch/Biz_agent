@@ -21,6 +21,7 @@
 // Runs on a LOCAL model (Ollama, llama3.2:3b). Needs `ollama serve` running.
 
 import 'dotenv/config';
+import net from 'node:net';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -64,7 +65,7 @@ import { createKnowledge } from './knowledge.js';
 import { siteProblem, applyRules } from './rules.js';
 import { cleanCells, draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl, outlookFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
-import { cleanAskTurns, askPrompt } from './officeask.js';
+import { cleanAskTurns, askPrompt, taskLines } from './officeask.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -289,9 +290,17 @@ app.disable('x-powered-by'); // don't announce what the server runs on
 // Behind a hosting proxy (Render, a tunnel) every request arrives from the proxy's address, so the per-IP
 // rate limits would lump every user together. TRUST_PROXY=1 tells Express to read the real client address
 // from the one proxy in front of it. Leave it unset when nothing sits in front of the server.
+// TRUST_PROXY=cloudflare is for Render: all its traffic arrives through Cloudflare, which always sets
+// CF-Connecting-IP itself, so a visitor can't fake it (X-Forwarded-For can be faked, and has extra hops there).
 {
   const tp = String(process.env.TRUST_PROXY || '').trim();
-  if (tp) app.set('trust proxy', /^\d+$/.test(tp) ? Number(tp) : tp);
+  if (/^cloudflare$/i.test(tp)) {
+    app.use((req, _res, next) => {
+      const ip = String(req.headers['cf-connecting-ip'] || '').trim();
+      if (net.isIP(ip)) Object.defineProperty(req, 'ip', { value: ip, configurable: true });
+      next();
+    });
+  } else if (tp) app.set('trust proxy', /^\d+$/.test(tp) ? Number(tp) : tp);
 }
 
 // ---------------------------------------------------------------------------
@@ -2850,14 +2859,16 @@ const webOps = {
     const tenant = store.get(member.chatId);
     if (!tenant) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t reach your office right now. Try again in a moment.' } };
     const asked = turns.list.filter((t) => t.role === 'you').map((t) => t.text).join(' ');
-    const [biz, facts, week, about] = await Promise.all([
+    const [biz, known, week, about, recent] = await Promise.all([
       office.business(member.chatId).catch(() => null),
-      knowledge.forPlan(member.chatId, asked),
+      knowledge.forChat(member.chatId, asked),
       office.summary(member).catch(() => null),
       office.profileText(member.chatId).catch(() => ''),
+      office.activity(member, { limit: 60 }).catch(() => null), // an owner sees the office, a team member only their own
     ]);
+    const facts = known.text;
     const sources = [...String(facts || '').matchAll(/^- ([^:\n]{1,120}):/gm)].map((m) => m[1].trim()).slice(0, 6);
-    const { system, user } = askPrompt({ business: biz?.name || 'your office', about, owner: member.role === 'owner', name: member.name || '', facts, week: week && !week.error ? week : null, turns: turns.list });
+    const { system, user } = askPrompt({ business: biz?.name || 'your office', about, owner: member.role === 'owner', name: member.name || '', facts, names: known.names, moreNames: known.more, tasks: recent?.rows ? taskLines(recent.rows, { tz: tenantTz(tenant) }) : null, week: week && !week.error ? week : null, turns: turns.list });
     const own = officeAI.enabled ? officeAI.forOffice(member.chatId) : null;
     let reply = '';
     try {
