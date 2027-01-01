@@ -245,5 +245,36 @@ check('door: owner removes, and the extension link is forgotten right away', pr.
 check('door: other websites can\'t change the team', (await post('/office/team/invite', 'tok-owner-123456', { email: 'q@demo.test' }, 'https://evil.test')).status === 403);
 srv.close();
 
+// ---- the log keeps what kind of step it was, never the words written
+{
+  const { stepOnly, FACE_COLORS } = await import('./office.js');
+  const same = (a, b) => check(`step: ${a.slice(0, 40)}`, stepOnly(a) === b, stepOnly(a));
+  same('Add to this Word document: Client checklist | • Signed', 'Add text to this Word document');
+  same('Change in this Word document: “your” to “you’re”', 'Change text in this Word document');
+  same('Write to this Google Sheet, tab “Q1: new”, A1:D16: Client, Date', 'Write to this Google Sheet, tab “Q1: new”, A1:D16');
+  same('Write to this Excel workbook, B2: 400', 'Write to this Excel workbook, B2');
+  same('Save a Gmail draft to dana@x.test: “Fees”', 'Save a Gmail draft');
+  same('Open a new Outlook email to dana@x.test: “Fees”', 'Open a new Outlook email');
+  same('Add to your calendar: “Dana”, Fri 2 PM', 'Add to your calendar');
+  same('Click “Blank spreadsheet”', 'Click “Blank spreadsheet”'); same('Open a new Google Sheet', 'Open a new Google Sheet'); same('Fill “Start date”', 'Fill “Start date”');
+  const own = { chatId: '100', userId: U(1), email: 'owner@demo.test', role: 'owner' }, emp = { chatId: '100', userId: U(2), email: 'emp@demo.test', role: 'employee' };
+  await office.logTask(own, { url: 'https://x.test', outcome: 'done', done: 1, total: 1, request: 'faces test', steps: [{ what: 'Add to this Word document: SECRET WORDS', ok: true }] });
+  check('written text never reaches the database', !JSON.stringify(db.office_activity).includes('SECRET WORDS'));
+  db.office_activity.push({ id: 99999, chat_id: '100', user_id: U(1), email: 'owner@demo.test', ts: new Date().toISOString(), outcome: 'done', approval: 'auto', steps: [{ what: 'Add to this Word document: OLD WORDS', ok: true }] });
+  check('old rows are trimmed when read', !JSON.stringify(await office.activity(own, {})).includes('OLD WORDS'));
+  const png = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n0000')]).toString('base64')}`;
+  check('color saved', (await office.setColor(emp, FACE_COLORS[2])).ok && db.office_members[1].color === FACE_COLORS[2]);
+  check('only listed colors', (await office.setColor(emp, 'red;x')).error === 'color');
+  check('picture saved on your own row only', (await office.setPhoto(emp, png)).ok && db.office_members[1].photo && !db.office_members[0].photo);
+  check('not a picture is refused', (await office.setPhoto(emp, `data:image/png;base64,${Buffer.from('<svg onload=x>').toString('base64')}`)).error === 'type');
+  check('svg is refused', (await office.setPhoto(emp, 'data:image/svg+xml;base64,AAAA')).error === 'type');
+  check('too big is refused', (await office.setPhoto(emp, `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(210 * 1024)]).toString('base64')}`)).error === 'too_big');
+  check('the owner sees the team', (await office.faces(own)).faces.some((f) => f.email === 'emp@demo.test' && f.photo));
+  await office.setColor(own, FACE_COLORS[0]);
+  check('a team member gets only their own', (await office.faces(emp)).faces.every((f) => f.email === 'emp@demo.test'));
+  check('another office sees none of it', (await office.faces({ chatId: '200', userId: U(3), role: 'owner' })).faces.length === 0);
+  check('picture removed', (await office.removePhoto(emp)).ok && db.office_members[1].photo === null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -13,6 +13,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CHAT_RE = /^-?\d{1,20}$/;
 const tidy = (v, n) => String(v ?? '').replace(/[\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
+// What a saved step says: what kind of thing was done and where, never the words it wrote. Some step labels carry a
+// preview of the text (so the person approving can read it); that part is cut before anything is stored or shown later.
+export function stepOnly(what) {
+  const s = String(what ?? '');
+  let m = /^Write to this (?:Google Sheet|Excel workbook)(?:, tab “.*?”)?(?:, [A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?)?(?=:)/.exec(s);
+  if (m) return m[0];
+  m = /^Write to this (?:Google Sheet|Excel workbook)/.exec(s);
+  if (m) return m[0];
+  if (/^Add to this Word document\b/.test(s)) return 'Add text to this Word document';
+  if (/^Change in this Word document\b/.test(s)) return 'Change text in this Word document';
+  m = /^(?:Save a Gmail draft|Add to your calendar|Open a new (?:Outlook )?(?:email|event)|Open a new calendar event)\b/.exec(s);
+  return m ? m[0] : s;
+}
+export const FACE_COLORS = ['#3b5bdb', '#1971c2', '#0c8599', '#2b8a3e', '#5c940d', '#b7791f', '#d9480f', '#c2255c', '#9c36b5', '#7048e8', '#5f6b7a'];
+const FACE_MAX = 200 * 1024; // the browser sends a 256px square, usually under 40 KB
+
 export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs = 6000, now = () => Date.now(), cacheMs = 30000 } = {}) {
   const base = String(url || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
   const secret = String(key || '').trim();
@@ -141,6 +157,34 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     if (!x?.logo || !['image/png', 'image/jpeg', 'image/webp'].includes(x.logo_mime)) return { none: true };
     return { dataUrl: `data:${x.logo_mime};base64,${x.logo}`, logoV: Number(x.logo_v) || null };
   }
+  // ---- profile pictures and colors: each person sets their own. The owner sees everyone's; a team member gets
+  // only their own (the dashboard shows them no one else). The browser shrinks a picture before it is sent.
+  async function faces(m) {
+    if (!enabled || !m?.chatId || !UUID_RE.test(String(m.userId))) return { error: 'unavailable' };
+    const r = await rest(`office_members?chat_id=eq.${m.chatId}&status=neq.removed${m.role === 'owner' ? '' : `&user_id=eq.${m.userId}`}&select=email,color,photo,photo_mime&limit=300`);
+    if (!r.ok) return { faces: [] }; // columns not added yet (office_faces.sql), or a hiccup: letters on grey
+    return { faces: r.rows.map((x) => ({ email: String(x.email || '').toLowerCase(), color: FACE_COLORS.includes(x.color) ? x.color : null, photo: x.photo && ['image/png', 'image/jpeg', 'image/webp'].includes(x.photo_mime) ? `data:${x.photo_mime};base64,${x.photo}` : null })).filter((x) => x.color || x.photo) };
+  }
+  async function saveFace(m, body) {
+    if (!enabled || !m?.chatId || !UUID_RE.test(String(m.userId))) return { error: 'unavailable' };
+    const r = await rest(`office_members?user_id=eq.${m.userId}&chat_id=eq.${m.chatId}&status=eq.active`, { method: 'PATCH', body, prefer: 'return=minimal' });
+    return r.ok ? { ok: true } : { error: 'unavailable' };
+  }
+  async function setColor(m, color) {
+    const c = color == null || color === '' ? null : String(color).toLowerCase();
+    if (c !== null && !FACE_COLORS.includes(c)) return { error: 'color', message: 'Pick one of the listed colors.' };
+    const r = await saveFace(m, { color: c });
+    return r.error ? r : { ok: true, color: c };
+  }
+  async function setPhoto(m, dataUrl) {
+    const mm = /^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+    const buf = mm ? Buffer.from(mm[1], 'base64') : null, mime = buf?.length ? sniff(buf) : null;
+    if (!mime) return { error: 'type', message: 'Use a picture, like a JPG or PNG.' };
+    if (buf.length > FACE_MAX) return { error: 'too_big', message: 'That picture is too big. Try a smaller one.' };
+    return saveFace(m, { photo: buf.toString('base64'), photo_mime: mime });
+  }
+  const removePhoto = (m) => saveFace(m, { photo: null, photo_mime: null });
+
   // Delete: the owner asks, co|op finishes it by hand within 7 days (so one misclick can't wipe a business)
   async function requestDelete(m, typedName) {
     if (!enabled || !m?.chatId) return { error: 'unavailable' };
@@ -170,7 +214,7 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
 
   // ---- record a task (best effort: never throws into the caller)
   function cleanSteps(steps) {
-    return (Array.isArray(steps) ? steps : []).slice(0, 25).map((s) => ({ what: maskSensitive(tidy(s?.what, 140)), ok: s?.ok === true })).filter((s) => s.what);
+    return (Array.isArray(steps) ? steps : []).slice(0, 25).map((s) => ({ what: maskSensitive(tidy(stepOnly(s?.what), 140)), ok: s?.ok === true })).filter((s) => s.what);
   }
   async function logTask(m, task) {
     if (!enabled || !m?.chatId) return { ok: false };
@@ -198,7 +242,8 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     if (/^\d{1,18}$/.test(String(before))) q.push(`id=lt.${before}`);
     if (days > 0) q.push(`ts=gte.${new Date(now() - days * 864e5).toISOString()}`);
     const r = await rest(`office_activity?${q.join('&')}`);
-    return r.ok ? { rows: r.rows } : { error: 'unavailable' };
+    // rows saved before the log stopped keeping written text are trimmed here too
+    return r.ok ? { rows: r.rows.map((x) => (Array.isArray(x.steps) ? { ...x, steps: x.steps.map((s) => ({ ...s, what: stepOnly(s?.what) })) } : x)) } : { error: 'unavailable' };
   }
 
   // the numbers across the top of the dashboard: last 7 days
@@ -409,6 +454,7 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
       await rest(`tenant_users?user_id=eq.${row.user_id}&chat_id=eq.${m.chatId}`, { method: 'DELETE', prefer: 'return=minimal' });
       forget(row.user_id);
     }
+    await rest(`office_members?id=eq.${memberId}&chat_id=eq.${m.chatId}`, { method: 'PATCH', body: { color: null, photo: null, photo_mime: null }, prefer: 'return=minimal' }); // their picture goes with them
     return { ok: true, userId: row.user_id || null };
   }
 
@@ -486,5 +532,5 @@ export function createOffice({ url, key, fetchImpl = globalThis.fetch, timeoutMs
     return { ok: true, name: nm };
   }
 
-  return { enabled, member, forget, sendInvite, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, company, setCompany, setAccent, setLogo, removeLogo, logo, requestDelete, profileText, ACCENTS, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
+  return { enabled, member, forget, sendInvite, business, logTask, activity, summary, team, invite, resend, remove, claim, activeCount, usage, company, setCompany, setAccent, setLogo, removeLogo, logo, faces, setColor, setPhoto, removePhoto, requestDelete, profileText, ACCENTS, rename, hasAgent, rulesFor, setRules, heartbeat, extensionRemoved };
 }
