@@ -1,7 +1,7 @@
 // Website forms on the public site (no sign-in): job applications on the Team page, investor interest,
 // and (later) free-pilot requests. Each one is saved to Supabase and the owner gets a short Telegram note.
 //
-//   POST /web/inquiry   {kind, name, email, phone?, link?, role?, firm?, amount?, message, website?}
+//   POST /web/inquiry   {kind, topic?, name, email, phone?, link?, role?, firm?, amount?, message, website?}
 //                       -> { ok: true }  |  400 { error:'invalid', message }  |  429  |  501 { error:'inquiry_off' }
 //
 // Rules this file keeps:
@@ -14,7 +14,8 @@
 //   * Not configured (no Supabase settings)? 501, and the page tells people to email instead.
 import express from 'express';
 
-export const KINDS = ['apply', 'invest', 'pilot', 'personal'];
+export const KINDS = ['apply', 'invest', 'pilot', 'personal', 'demo', 'contact'];
+export const TOPICS = { connect: 'Connect plan', managed: 'Managed plan', private: 'Private plan (own device)', probe: 'co|op Probe' };
 export const ROLES = { sales: 'Sales and outreach', marketing: 'Marketing and content', setup: 'Setup and support', advisor: 'Advisor' };
 export const AMOUNTS = { 'under-25k': 'Under $25K', '25k-100k': '$25K to $100K', '100k-plus': '$100K or more', unsure: 'Not sure yet' };
 export const TEAM_SIZES = { '1-5': '1 to 5 people', '6-15': '6 to 15 people', '16-50': '16 to 50 people', '50-plus': 'More than 50' };
@@ -61,6 +62,8 @@ export function validate(body) {
     if (message.length < 10) return { error: 'Tell us a little about yourself (a sentence or two).' };
   } else if (kind === 'personal') {
     // a free personal account (personal.js): just who they are; the owner approves it in Telegram
+  } else if (kind === 'contact') {
+    if (message.length < 5) return { error: 'Write your message first.' };
   } else if (kind === 'invest') {
     value.firm = clean(body?.firm, 100) || null;
     value.amount = AMOUNTS[body?.amount] ? body.amount : 'unsure';
@@ -69,16 +72,17 @@ export function validate(body) {
     if (!value.firm) return { error: 'Add your office’s name.' };
     value.team_size = TEAM_SIZES[body?.team_size] ? body.team_size : null;
   }
+  if ((kind === 'demo' || kind === 'contact') && Object.hasOwn(TOPICS, String(body?.topic || ''))) value.message = `About: ${TOPICS[body.topic]}${message ? `\n\n${message}` : ''}`.slice(0, 1500);
   return { value };
 }
 
-const TITLE = { apply: '🙋 New team application', invest: '💰 New investor interest', pilot: '🏢 New free-pilot request', personal: '👤 New personal account request' };
+const TITLE = { apply: '🙋 New team application', invest: '💰 New investor interest', pilot: '🏢 New free-pilot request', personal: '👤 New personal account request', demo: '📅 New demo request', contact: '✉️ New message from the website' };
 
 export function alertText(row) {
   const lines = [`${TITLE[row.kind]} #${row.id}`];
   if (row.role) lines.push(`Role: ${ROLES[row.role]}`);
   lines.push(`From: ${inert(row.name)} · ${inert(row.email)}${row.phone ? ` · ${inert(row.phone)}` : ''}`);
-  if (row.firm) lines.push(`${row.kind === 'pilot' ? 'Office' : 'Firm'}: ${inert(row.firm)}`);
+  if (row.firm) lines.push(`${row.kind === 'pilot' || row.kind === 'demo' ? 'Office' : 'Firm'}: ${inert(row.firm)}`);
   if (row.amount) lines.push(`Amount: ${AMOUNTS[row.amount]}`);
   if (row.team_size) lines.push(`Team: ${TEAM_SIZES[row.team_size]}`);
   if (row.link) lines.push(`Link: ${inert(row.link.replace(/^https:\/\//, ''))}`);
