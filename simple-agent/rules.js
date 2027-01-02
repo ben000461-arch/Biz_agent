@@ -7,6 +7,7 @@
 //             'every' = ask before every batch of steps, even later rounds of an approved task
 //   never     kinds of actions Agent may never take: paying/buying, sending, deleting
 //   google    may people connect their OWN Google, so Agent can save Gmail drafts and add calendar events
+//   memory    may co|op notice lasting facts in requests and chat, and suggest them to the owner (memory.js)
 //   screen    may Agent look at a picture of the page (private fields blacked out, never kept), or read it only
 //
 // A blocked site stops planning before any AI call. Forbidden steps are taken out of a plan before the
@@ -18,7 +19,7 @@ export const MAX_SITES = 100;
 export const GOOGLE_STEPS = new Set(['gmail_draft', 'calendar_add', 'sheets_write']); // run by the agent server with the person's own Google
 
 export function defaultRules() {
-  return { sites: { mode: 'any', allow: [], block: [] }, approval: 'small', never: { money: true, send: false, delete: false }, google: true, screen: true };
+  return { sites: { mode: 'any', allow: [], block: [] }, approval: 'small', never: { money: true, send: false, delete: false }, google: true, screen: true, memory: true };
 }
 
 // "https://www.Chase.com/login" -> "chase.com". -> '' when it isn't a site name.
@@ -53,7 +54,8 @@ export function cleanRules(input) {
   const never = Object.fromEntries(NEVER.map((k) => [k, typeof inp.never?.[k] === 'boolean' ? inp.never[k] : d.never[k]]));
   const google = typeof inp.google === 'boolean' ? inp.google : d.google;
   const screen = typeof inp.screen === 'boolean' ? inp.screen : d.screen;
-  return { rules: { sites: { mode, allow: lists.allow, block: lists.block }, approval, never, google, screen } };
+  const memory = typeof inp.memory === 'boolean' ? inp.memory : d.memory;
+  return { rules: { sites: { mode, allow: lists.allow, block: lists.block }, approval, never, google, screen, memory } };
 }
 
 // Stored value (maybe old or partly missing) -> full rules, never throws
@@ -64,7 +66,7 @@ export function readRules(stored) {
   const d = defaultRules();
   const keep = (list) => (Array.isArray(list) ? [...new Set(list.map(normHost).filter(Boolean))].slice(0, MAX_SITES) : []);
   const allow = keep(stored?.sites?.allow), block = keep(stored?.sites?.block);
-  return { ...d, sites: { mode: stored?.sites?.mode === 'only' && allow.length ? 'only' : 'any', allow, block }, approval: APPROVAL.includes(stored?.approval) ? stored.approval : d.approval, never: { ...d.never, ...Object.fromEntries(NEVER.filter((k) => typeof stored?.never?.[k] === 'boolean').map((k) => [k, stored.never[k]])) }, google: typeof stored?.google === 'boolean' ? stored.google : d.google, screen: typeof stored?.screen === 'boolean' ? stored.screen : d.screen };
+  return { ...d, sites: { mode: stored?.sites?.mode === 'only' && allow.length ? 'only' : 'any', allow, block }, approval: APPROVAL.includes(stored?.approval) ? stored.approval : d.approval, never: { ...d.never, ...Object.fromEntries(NEVER.filter((k) => typeof stored?.never?.[k] === 'boolean').map((k) => [k, stored.never[k]])) }, google: typeof stored?.google === 'boolean' ? stored.google : d.google, screen: typeof stored?.screen === 'boolean' ? stored.screen : d.screen, memory: typeof stored?.memory === 'boolean' ? stored.memory : d.memory };
 }
 
 // May Agent work on this page? -> '' or the reason it may not

@@ -23,7 +23,7 @@ import { createLimiter } from './webchat.js';
 const ID_RE = /^a[0-9a-f]{4,12}$/;
 const VERBS = new Set(['run', 'pause', 'resume', 'delete', 'schedule', 'update']);
 
-export function mountWebApi(app, { express, auth, getTenant, ops, office = null, knowledge = null, siteOrigin, extraOrigins = [], perUserPerMinute = 60, perIpPerMinute = 180, log = () => {}, onError = () => {} }) {
+export function mountWebApi(app, { express, auth, getTenant, ops, office = null, knowledge = null, memory = null, siteOrigin, extraOrigins = [], perUserPerMinute = 60, perIpPerMinute = 180, log = () => {}, onError = () => {} }) {
   const allowed = new Set([siteOrigin, ...extraOrigins].filter(Boolean));
   const userLimit = createLimiter({ max: perUserPerMinute });
   const ipLimit = createLimiter({ max: perIpPerMinute });
@@ -173,19 +173,19 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
     }
   };
   const person = (req) => (/^[0-9a-f-]{36}$/i.test(String(req.query.person || '')) ? String(req.query.person) : '');
-  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/faces', '/office/me/color', '/office/me/photo', '/office/me/photo/remove', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/tools', '/office/tools/request', '/office/github/connect', '/office/github/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage', '/office/ask', '/office/company', '/office/appearance', '/office/logo', '/office/logo/remove', '/office/delete-request'], cors, (_req, res) => res.status(204).end());
+  router.options(['/office/me', '/office/activity', '/office/summary', '/office/team', '/office/team/invite', '/office/team/resend', '/office/team/remove', '/office/me/name', '/office/faces', '/office/me/color', '/office/me/photo', '/office/me/photo/remove', '/office/knowledge', '/office/knowledge/item', '/office/knowledge/file', '/office/knowledge/note', '/office/knowledge/upload', '/office/knowledge/review', '/office/knowledge/remove', '/office/memory', '/office/memory/add', '/office/memory/approve', '/office/memory/forget', '/office/memory/learn', '/office/rules', '/office/google', '/office/google/connect', '/office/google/disconnect', '/office/tools', '/office/tools/request', '/office/github/connect', '/office/github/disconnect', '/office/ai', '/office/billing', '/office/billing/checkout', '/office/billing/portal', '/office/usage', '/office/ask', '/office/company', '/office/appearance', '/office/logo', '/office/logo/remove', '/office/delete-request'], cors, (_req, res) => res.status(204).end());
   router.get('/office/me', cors, limitIp, whoOffice, run(async (req) => {
     const b = await office.business(req.member.chatId);
     // only an owner whose business also signed up for Agent gets the link over to the Agent dashboard
     const hasAgent = req.member.role === 'owner' ? await office.hasAgent(req.member.chatId) : false;
-    const pending = req.member.role === 'owner' && knowledge?.enabled ? await knowledge.pendingCount(req.member.chatId) : 0;
+    const [pending, memoryPending] = req.member.role !== 'owner' ? [0, 0] : await Promise.all([knowledge?.enabled ? knowledge.pendingCount(req.member.chatId) : 0, memory?.enabled ? memory.pendingCount(req.member.chatId) : 0]);
     // a free pilot: everyone sees the days left (or that it ended); null when the office isn't on one
     let pilot = null;
     if (ops.officePilot) { try { pilot = await ops.officePilot(req.member.chatId); } catch { pilot = null; } }
     // a personal account (personal.js): which plan, and the tasks left. null for offices.
     let personal = null;
     if (ops.officePersonal) { try { personal = await ops.officePersonal(req.member.chatId); } catch { personal = null; } }
-    return { body: { business: b || { name: 'Your office', accent: null }, role: req.member.role, email: req.member.email, name: req.member.name, hasAgent, pending, pilot: pilot && !pilot.error ? pilot : null, personal } };
+    return { body: { business: b || { name: 'Your office', accent: null }, role: req.member.role, email: req.member.email, name: req.member.name, hasAgent, pending, memoryPending, pilot: pilot && !pilot.error ? pilot : null, personal } };
   }));
   router.post('/office/me/name', cors, limitIp, json, whoOffice, run(async (req) => {
     const r = await office.rename(req.member, req.body?.name);
@@ -360,6 +360,24 @@ export function mountWebApi(app, { express, auth, getTenant, ops, office = null,
       res.status(500).json({ error: 'something went wrong' });
     }
   });
+
+  // ---- Memory: short facts, and the map of them (memory.js). Everyone can add; a team member's wait for the owner.
+  const MEM_ERR = {
+    no_fact: 400, no_about: 400, too_long: 400, secret: 400,
+    full: [409, 'Memory is full (600 facts). Forget some old ones first.'], too_many_waiting: [429, 'A lot of memory is already waiting for approval. Review that first.'],
+    owner_only: [403, 'Only your office’s owner can do that.'], not_found: [404, 'That one isn’t there anymore.'],
+    not_set_up: [503, 'Memory isn’t switched on for this server yet.'], unavailable: [503, 'Couldn’t do that right now. Try again in a moment.'],
+  };
+  const memOut = (r) => { if (!r.error) return null; const e = MEM_ERR[r.error] || 500; return Array.isArray(e) ? { status: e[0], body: { error: r.error, message: e[1] } } : { status: e, body: { error: r.error, message: r.message || 'Something went wrong.' } }; };
+  const needMem = (req, res, next) => (memory?.enabled ? next() : res.status(503).json({ error: 'try again in a moment' }));
+  router.get('/office/memory', cors, limitIp, needMem, whoOffice, run((req) => ops.officeMemory(req.member)));
+  router.post('/office/memory/add', cors, limitIp, needMem, json, whoOffice, run(async (req) => {
+    const r = await memory.add(req.member, req.body || {});
+    return memOut(r) || { body: { ok: true, id: r.id, status: r.status, already: r.already === true } };
+  }));
+  router.post('/office/memory/approve', cors, limitIp, needMem, json, whoOffice, run(async (req) => { const r = await memory.approve(req.member, knId(req.body?.id)); return memOut(r) || { body: { ok: true } }; }));
+  router.post('/office/memory/forget', cors, limitIp, needMem, json, whoOffice, run(async (req) => { const r = await memory.erase(req.member, knId(req.body?.id)); return memOut(r) || { body: { ok: true } }; }));
+  router.post('/office/memory/learn', cors, limitIp, needMem, json, whoOffice, run((req) => ops.officeMemoryLearn(req.member)));
 
   router.get('/connections', cors, limitIp, who, run((req) => ops.connections(req.tenant)));
   router.post('/disconnect', cors, limitIp, json, who, run((req) => ops.disconnect(req.tenant, String(req.body?.provider || ''))));

@@ -34,11 +34,11 @@ export function taskLines(rows, { tz = 'America/Los_Angeles', maxTasks = 25, cha
   return out;
 }
 
-export function askPrompt({ business, about = '', owner, name, facts, names = [], moreNames = 0, tasks = null, week, turns }) {
+export function askPrompt({ business, about = '', owner, name, facts, names = [], moreNames = 0, tasks = null, week, turns, memory = '', learn = '' }) {
   const lines = [
     `You are Agent, the AI assistant for ${business}, chatting with ${owner ? 'the office’s owner' : 'a member of the team'}${name ? ` (${name})` : ''} in the office dashboard.`,
     'Answer in plain, friendly English. Keep it short unless they ask for detail. Use short lists only when they help.',
-    'Use the office’s Knowledge below for anything about this business: its prices, policies, clients, how things are done. The list of approved files and notes is complete, even when only some of their text is shown. If a file is listed but its text isn’t shown, say it’s there and ask what they want from it. Only if nothing listed fits, say you don’t have that yet and suggest adding it on the Knowledge page. Never make up office facts, numbers or names.',
+    'Use the office’s Knowledge below for anything about this business: its prices, policies, clients, how things are done. Memory holds short facts about clients, people, tools and habits; use it the same way. The list of approved files and notes is complete, even when only some of their text is shown. If a file is listed but its text isn’t shown, say it’s there and ask what they want from it. Only if nothing listed fits, say you don’t have that yet and suggest adding it on the Knowledge page. Never make up office facts, numbers or names.',
     'Questions about work already done: use the task list below. It is newest first and holds the request, the site, the steps and the result, not what was on the page. Say plainly what worked and what didn’t. If they ask why something failed and the list doesn’t show it, say so instead of guessing.',
     'General questions (writing help, explaining something, ideas) you can answer from your own knowledge.',
     'You can’t do anything from this chat: no websites, emails or files change. If they want something done on a website, tell them to open the Agent extension on that page and ask there.',
@@ -47,11 +47,13 @@ export function askPrompt({ business, about = '', owner, name, facts, names = []
   if (about) lines.push('', '# About the company (from Settings; use the tone if one is given)', about);
   if (names.length) lines.push('', `# Approved files and notes in Knowledge (${names.length + moreNames})`, ...names.map((n) => `- ${n}`), ...(moreNames ? [`…and ${moreNames} more`] : []));
   if (facts) lines.push('', '# The office’s Knowledge (owner-approved)', facts);
+  if (memory) lines.push('', '# Memory: short facts the owner approved', memory);
   if (week) {
     const who = owner && Array.isArray(week.people) && week.people.length ? ` By person: ${week.people.map((p) => `${p.email} ${p.tasks} tasks (${p.done} done)`).join('; ')}.` : '';
     lines.push('', `# Agent’s work in the last 7 days (${owner ? 'whole office' : 'this person only'})`, `${week.tasks}${week.capped ? '+' : ''} tasks, ${week.done} done and checked, ${week.problems} needed a look, ${week.approved} approved by a person, ${week.auto} ran on their own, ${week.denied} denied.${who}`);
   }
   if (tasks) lines.push('', `# Recent tasks, newest first (${owner ? 'whole office' : 'this person only'})`, ...(tasks.length ? tasks : ['No tasks yet.']));
+  if (learn) lines.push('', learn);
   const convo = turns.map((t) => `${t.role === 'you' ? 'Person' : 'Agent'}: ${t.text}`).join('\n\n');
   return { system: lines.join('\n'), user: `Conversation so far:\n\n${convo}\n\nWrite Agent’s next reply to the person’s last message.` };
 }

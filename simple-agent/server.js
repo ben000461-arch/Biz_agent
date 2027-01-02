@@ -62,6 +62,7 @@ import * as agentKit from './agents.js';
 import { mountWebApi } from './webapi.js';
 import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
+import { createMemory, buildMap, learnPrompt, chatLearnLine, splitMemory, toolName } from './memory.js';
 import { siteProblem, applyRules } from './rules.js';
 import { cleanCells, draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl, outlookFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
@@ -2566,6 +2567,7 @@ let PDFJS = null, MAMMOTH = null;
 try { PDFJS = await import('pdfjs-dist/legacy/build/pdf.mjs'); } catch { console.warn('[knowledge] PDF reader not installed (npm i pdfjs-dist): PDFs are off'); }
 try { MAMMOTH = (await import('mammoth')).default; } catch { console.warn('[knowledge] Word reader not installed (npm i mammoth): Word files are off'); }
 const knowledge = createKnowledge({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY, xlsx: XLSX, pdf: PDFJS, docx: MAMMOTH });
+const memory = createMemory({ url: SUPABASE_URL, key: SUPABASE_SERVICE_KEY }); // short facts about an office, owner-approved (supabase/office_memory.sql)
 // which AI each office's Agent uses: co|op's (default), their own Claude/OpenAI key, or their own local model (officeai.js)
 const officeAI = createOfficeAI({ vault, allowPrivate: process.env.OFFICE_AI_ALLOW_PRIVATE === '1' });
 const billing = mountBilling(app, { auth: webAuth, entitlements, getTenant: (chatId) => store.get(chatId), supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_KEY, log: console.log, notify: (text) => (ADMIN_ID ? sendTelegramMessage(ADMIN_ID, '💳 ' + text) : null) });
@@ -2647,6 +2649,67 @@ const ASK_WINDOW_MS = 10 * 60_000, ASK_PER_WINDOW = 30;
 const askHits = new Map();
 setInterval(() => { const t = Date.now(); for (const [k, v] of askHits) if (!v.some((x) => t - x < ASK_WINDOW_MS)) askHits.delete(k); }, ASK_WINDOW_MS).unref?.();
 
+// ---- memory: noticing lasting facts in the requests people type (memory.js). Runs quietly after a few finished tasks,
+// with the office's own AI when it has one. Only requests, site names and results are read, never page contents.
+const LEARN_EVERY = 5, LEARN_ASK_GAP_MS = 2 * 60_000, LEARN_ASK_PER_DAY = 8;
+const learnState = new Map(); // chat:person -> { asks, busy, upTo, hits }
+const learnOf = (m) => { const k = `${m.chatId}:${m.userId}`; if (!learnState.has(k)) { if (learnState.size > 2000) learnState.delete(learnState.keys().next().value); learnState.set(k, { asks: new Set(), busy: false, upTo: 0, hits: [] }); } return learnState.get(k); };
+function noteForMemory(m, b) {
+  if (!memory.enabled || b?.outcome === 'cancelled' || b?.denied) return;
+  const req = String(b?.request || '').trim(), st = learnOf(m);
+  if (!req) return;
+  st.asks.add(req.slice(0, 200));
+  if (st.asks.size >= LEARN_EVERY || /\b(remember (that|this)|from now on|always|never)\b/i.test(req)) learnFromTasks(m).catch(() => {});
+}
+async function learnFromTasks(m, { asked = false } = {}) {
+  const st = learnOf(m), t = Date.now();
+  if (st.busy) return { error: 'busy', status: 429, message: 'It’s already looking. Give it a moment.' };
+  if (asked) {
+    st.hits = st.hits.filter((x) => t - x < 864e5);
+    if (st.hits.length >= LEARN_ASK_PER_DAY || t - (st.hits.at(-1) || 0) < LEARN_ASK_GAP_MS) return { error: 'slow', status: 429, message: 'It just looked through your tasks. Try again later.' };
+  }
+  st.busy = true;
+  try {
+    const rules = await office.rulesFor(m.chatId);
+    if (!rules || rules.error) return { error: 'unavailable' };
+    if (rules.memory === false) return { error: 'rule_memory', status: 403, message: 'Learning is turned off on the Rules page. You can still add memory yourself.' };
+    const tenant = store.get(m.chatId), ent = tenant ? await entFor(tenant) : null;
+    if (!tenant || await pilotEnded(m.chatId) || (ent && !ent.canUse)) return { error: 'paused', status: 402, message: 'The AI is paused for your office right now.' };
+    // in the background: only this person's new tasks. When an owner asks: the whole office's recent ones.
+    const a = await office.activity(asked ? m : { ...m, role: 'employee' }, { limit: 100 });
+    if (a.error) return { error: 'unavailable' };
+    const seen = new Set(), tasks = [];
+    for (const r of a.rows) {
+      const req = String(r.request || '').replace(/\s+/g, ' ').trim(), k = `${r.email}|${req.toLowerCase()}`;
+      if (!req || r.outcome === 'cancelled' || (!asked && Number(r.id) <= st.upTo) || seen.has(k)) continue;
+      seen.add(k); tasks.push({ request: req.slice(0, 240), email: r.email, who: String(r.email || 'someone').split('@')[0], tool: toolName(r.site, `${req} ${(r.steps || []).map((s) => s?.what).join(' ')}`) });
+      if (tasks.length >= 40) break;
+    }
+    if (asked) st.hits.push(t);
+    if (!tasks.length) { st.asks.clear(); return { looked: 0, found: 0 }; }
+    const known = await memory.known(m.chatId);
+    if (!known) return { error: 'unavailable' };
+    const biz = await office.business(m.chatId).catch(() => null), p = learnPrompt({ business: biz?.name || '', tasks, known });
+    const own = officeAI.enabled ? officeAI.forOffice(m.chatId) : null;
+    let data;
+    try {
+      if (own) data = extractJson(await own.ask({ ...p, json: true, maxTokens: 1500 }));
+      else {
+        // co|op's main AI only, when there is one: there's no hurry, so no handing over to a backup provider
+        const tiers = llm.available('agent') ? ['agent'] : llm.tiersFor(null, 'writer').filter((x) => x !== 'local');
+        data = (await als.run({ tenant }, () => llm.call({ tiers, role: 'writer', system: p.system, user: p.user, json: true, maxTokens: 1500, timeoutMs: 45_000 }))).data;
+      }
+    } catch (e) { return { error: 'model', status: 503, message: e?.userFacing ? `${e.message} Nothing was changed.` : undefined }; }
+    st.upTo = Math.max(st.upTo, ...a.rows.map((r) => Number(r.id) || 0)); st.asks.clear();
+    const items = (Array.isArray(data?.facts) ? data.facts : []).map((raw) => {
+      const from = tasks[Number(raw?.from) - 1];
+      return from ? { raw, source: 'task', note: from.tool, by: { email: from.email || null, userId: String(from.email || '').toLowerCase() === String(m.email || '').toLowerCase() ? m.userId : null } } : null;
+    }).filter(Boolean);
+    const s = await memory.suggest(m, items);
+    return { looked: tasks.length, found: s.saved.length };
+  } finally { st.busy = false; }
+}
+
 // the extension says an Excel workbook is open on the page -> { at, value } of its selected cell, or null
 const excelOn = (b) => (b?.browserSteps === true && b?.cells?.app === 'excel' ? { at: /^[A-Z]{1,3}\d{1,7}$/.test(String(b.cells.at || '')) ? b.cells.at : '', value: maskSensitive(String(b.cells.value || '').slice(0, 200)) } : null);
 // ...or a Word document: its paragraphs as they are on screen
@@ -2674,7 +2737,8 @@ const webOps = {
     const round = Math.max(1, Math.min(MAX_ROUNDS, Number.parseInt(b.round, 10) || 1));
     const history = cleanHistory(b.history);
     // what this business has told Agent (owner-approved only), when it fits what's being asked
-    const facts = [office.enabled ? await office.profileText(tenant.chatId).catch(() => '') : '', await knowledge.forPlan(tenant.chatId, [request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' '))].filter(Boolean).join('\n');
+    const said = [request, ...history.filter((h) => h.who === 'you').map((h) => h.text)].join(' ');
+    const facts = (await Promise.all([office.enabled ? office.profileText(tenant.chatId).catch(() => '') : '', memory.forPlan(tenant.chatId, said, { count: round === 1 }).catch(() => ''), knowledge.forPlan(tenant.chatId, said)])).filter(Boolean).join('\n');
     // this person's own Google (officegoogle.js), if they connected it and the office allows it. Their calendar is
     // read only when the request is about their schedule, and only the next 7 days.
     let gctx = null, gtext = '';
@@ -2774,7 +2838,7 @@ const webOps = {
   async agentLog(tenant, b, userId) {
     // the Office dashboard's activity list: what was asked, where, each step's name and whether it worked
     if (office.enabled && userId) {
-      office.member(userId).then((m) => (m.error ? null : office.logTask({ ...m, userId }, b))).catch(() => {});
+      office.member(userId).then(async (m) => { if (m.error) return; await office.logTask({ ...m, userId }, b); noteForMemory({ ...m, userId }, b); }).catch(() => {});
     }
     const outcome = ['done', 'partial', 'failed', 'cancelled'].includes(b.outcome) ? b.outcome : null;
     if (!outcome) return { status: 400, body: { error: 'invalid' } };
@@ -2859,16 +2923,20 @@ const webOps = {
     const tenant = store.get(member.chatId);
     if (!tenant) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t reach your office right now. Try again in a moment.' } };
     const asked = turns.list.filter((t) => t.role === 'you').map((t) => t.text).join(' ');
-    const [biz, known, week, about, recent] = await Promise.all([
+    const [biz, known, week, about, recent, mem, rules] = await Promise.all([
       office.business(member.chatId).catch(() => null),
       knowledge.forChat(member.chatId, asked),
       office.summary(member).catch(() => null),
       office.profileText(member.chatId).catch(() => ''),
       office.activity(member, { limit: 60 }).catch(() => null), // an owner sees the office, a team member only their own
+      memory.forChat(member.chatId, asked).catch(() => ({ text: '', total: 0 })),
+      office.rulesFor(member.chatId).catch(() => null),
     ]);
+    const isOwner = member.role === 'owner', lastSaid = turns.list[turns.list.length - 1].text;
+    const mayLearn = memory.enabled && rules && !rules.error && rules.memory !== false;
     const facts = known.text;
     const sources = [...String(facts || '').matchAll(/^- ([^:\n]{1,120}):/gm)].map((m) => m[1].trim()).slice(0, 6);
-    const { system, user } = askPrompt({ business: biz?.name || 'your office', about, owner: member.role === 'owner', name: member.name || '', facts, names: known.names, moreNames: known.more, tasks: recent?.rows ? taskLines(recent.rows, { tz: tenantTz(tenant) }) : null, week: week && !week.error ? week : null, turns: turns.list });
+    const { system, user } = askPrompt({ business: biz?.name || 'your office', about, owner: member.role === 'owner', name: member.name || '', facts, names: known.names, moreNames: known.more, tasks: recent?.rows ? taskLines(recent.rows, { tz: tenantTz(tenant) }) : null, week: week && !week.error ? week : null, turns: turns.list, memory: mem.text, learn: mayLearn ? chatLearnLine(isOwner) : 'You can’t save anything to memory from this chat. If they ask you to remember something, point them to Add memory on the Knowledge page.' });
     const own = officeAI.enabled ? officeAI.forOffice(member.chatId) : null;
     let reply = '';
     try {
@@ -2883,10 +2951,47 @@ const webOps = {
       const busy = (e?.attempts || []).some((a) => /http (413|429)/.test(a.reason || ''));
       return busy ? { status: 429, body: { error: 'busy', message: 'The AI is at its limit for this minute. Try again in about a minute.' } } : { status: 503, body: { error: 'model', message: 'Couldn’t reach the AI right now. Try again in a moment.' } };
     }
-    reply = String(reply || '').replace(/\r/g, '').trim().slice(0, 6000);
+    // a fact worth keeping rides on the last line of the answer; the person never sees that line
+    const learned = splitMemory(String(reply || '').replace(/\r/g, ''));
+    let remembered = null;
+    if (mayLearn && learned.facts.length) {
+      // "remember this" has to be in the person's own message: nothing in a file or an answer can claim it
+      if (learned.asked && /\b(remember|keep in mind|don.?t forget|save (this|that|it)|note (this|that)|make a note|from now on)\b/i.test(lastSaid)) {
+        const done = [];
+        for (const f of learned.facts) { const r = await memory.add(member, f, 'chat'); if (r.ok) done.push({ id: r.id, about: f.about, fact: f.fact, status: r.status }); }
+        remembered = done.length ? done : null;
+        if (!done.length) learned.text = 'I couldn’t save that to memory just now. You can add it on the Knowledge page.';
+      } else {
+        const s = await memory.suggest(member, learned.facts.map((raw) => ({ raw, source: 'chat' })));
+        remembered = s.saved.length ? s.saved.map((f) => ({ ...f, status: 'pending' })) : null;
+      }
+    }
+    reply = learned.text.slice(0, 6000) || (remembered ? 'Got it.' : '');
     if (!reply) return { status: 502, body: { error: 'empty', message: 'The AI sent back an empty answer. Try asking again.' } };
     logEvent(tenant, { kind: 'action', action: 'office_ask', status: 'answered', detail: own ? own.label : 'co|op AI' });
-    return { body: { reply, sources, ai: own ? own.label : 'co|op AI' } };
+    return { body: { reply, sources, ai: own ? own.label : 'co|op AI', ...(remembered ? { remembered } : {}) } };
+  },
+  // ---- Office: memory. The map is drawn from what the office already has (people, files, tools its tasks used) plus
+  // the facts in memory. A team member sees approved facts, their own waiting ones, and only their own tasks' tools.
+  async officeMemory(member) {
+    const f = await memory.list(member);
+    if (f.error === 'not_set_up') return { body: { off: true } };
+    if (f.error) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t load memory right now. Try again in a moment.' } };
+    const isPersonal = personal.enabled && await personal.isPersonalAccount(member.chatId).catch(() => false);
+    const [team, files, acts] = await Promise.all([
+      member.role === 'owner' && !isPersonal ? office.team(member).catch(() => null) : null,
+      knowledge.list(member).catch(() => null),
+      office.activity(member, { limit: 100 }).catch(() => null),
+    ]);
+    const people = team?.people?.length ? team.people : [{ email: member.email, name: member.name, role: member.role }];
+    const map = buildMap({ me: member, people, files: (files?.items || []).filter((x) => x.status === 'approved').slice(0, 40), tasks: acts?.rows || [], facts: f.rows, personal: Boolean(isPersonal) });
+    return { body: { ...map, canReview: member.role === 'owner' } };
+  },
+  // "Learn from past tasks": looks at requests already in the activity log. Everything it finds waits for approval.
+  async officeMemoryLearn(member) {
+    const r = await learnFromTasks(member, { asked: true });
+    if (r.error) return { status: r.status || 503, body: { error: r.error, message: r.message || 'Couldn’t look through your tasks right now. Try again in a moment.' } };
+    return { body: { ok: true, looked: r.looked, found: r.found } };
   },
   async officeAISet(member, b) {
     if (member.role !== 'owner') return { status: 403, body: { error: 'owner_only', message: 'Only your office’s owner can change which AI Agent uses.' } };
@@ -3173,6 +3278,7 @@ mountWebApi(app, {
   auth: webAuth,
   office,
   knowledge,
+  memory,
   getTenant: (chatId) => store.get(chatId),
   ops: webOps,
   siteOrigin: (() => { try { return new URL(SITE_URL).origin; } catch { return ''; } })(),
