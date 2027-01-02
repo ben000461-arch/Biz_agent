@@ -2644,6 +2644,11 @@ const NOT_CONNECTED = { status: 409, body: { error: 'not_connected', message: 'Y
 const RECONNECT = { status: 409, body: { error: 'reconnect', message: 'Your Google connection expired. Send /connect google to your agent in Telegram.' } };
 const bad = (message) => ({ status: 400, body: { error: 'invalid', message } });
 
+// co|op's own AI for offices is Claude and nothing else: when it's busy, people are told to try again. It never hands
+// a page, a screenshot or a question to a backup provider (the privacy page says Anthropic only). The other tiers are
+// used only on a server with no Claude key at all (tests, local development). An office's own AI is separate.
+const officeTiers = (others) => (llm.available('agent') ? ['agent'] : others());
+console.log(`co|op AI for offices: ${llm.available('agent') ? `${llm.names.agent} only, no backup provider` : 'NO CLAUDE KEY SET (AGENT_MODEL...): using the hosted fallback models'}.`);
 // ---- "Ask Agent" chat helpers (office dashboard): see officeask.js
 const ASK_WINDOW_MS = 10 * 60_000, ASK_PER_WINDOW = 30;
 const askHits = new Map();
@@ -2696,7 +2701,7 @@ async function learnFromTasks(m, { asked = false } = {}) {
       if (own) data = extractJson(await own.ask({ ...p, json: true, maxTokens: 1500 }));
       else {
         // co|op's main AI only, when there is one: there's no hurry, so no handing over to a backup provider
-        const tiers = llm.available('agent') ? ['agent'] : llm.tiersFor(null, 'writer').filter((x) => x !== 'local');
+        const tiers = officeTiers(() => llm.tiersFor(null, 'writer').filter((x) => x !== 'local'));
         data = (await als.run({ tenant }, () => llm.call({ tiers, role: 'writer', system: p.system, user: p.user, json: true, maxTokens: 1500, timeoutMs: 45_000 }))).data;
       }
     } catch (e) { return { error: 'model', status: 503, message: e?.userFacing ? `${e.message} Nothing was changed.` : undefined }; }
@@ -2788,7 +2793,7 @@ const webOps = {
         return { status: e?.code === 'busy' ? 429 : 502, body: { error: 'office_ai', message: `${msg} Nothing was changed. (Your office uses its own AI; the owner can check it on the Rules page.)` } };
       }
     }
-    const seeTiers = [...(llm.available('agent') && process.env.AGENT_MODEL_SEES === '1' ? ['agent'] : []), ...(llm.available('vision') ? ['vision'] : [])];
+    const seeTiers = llm.available('agent') ? (process.env.AGENT_MODEL_SEES === '1' ? ['agent'] : []) : llm.available('vision') ? ['vision'] : [];
     if (!own && shot && seeTiers.length && process.env.AGENT_SCREENSHOTS !== 'off') {
       const p = planPrompt(c.snapshot, request, history, round, { screenshot: true, ...extra });
       try {
@@ -2802,12 +2807,12 @@ const webOps = {
       // falls back to it: an honest "try again in a minute" beats a confident wrong plan.
       const planTiers = llm.tiersFor(ent?.plan || null, 'writer');
       const hostedOnly = planTiers.filter((t) => t !== 'local');
-      const tiers = [...(llm.available('agent') ? ['agent'] : []), ...(hostedOnly.some((t) => llm.available(t)) ? hostedOnly : planTiers)];
+      const tiers = officeTiers(() => (hostedOnly.some((t) => llm.available(t)) ? hostedOnly : planTiers));
       try {
         const r = await als.run(ctx, () => llm.call({ tiers, role: 'writer', system, user, json: true, maxTokens: 3000 }));
         data = r.data;
       } catch (e) {
-        const busy = (e?.attempts || []).some((a) => /http (413|429)/.test(a.reason || ''));
+        const busy = (e?.attempts || []).some((a) => /http (413|429|529)/.test(a.reason || ''));
         return busy
           ? { status: 429, body: { error: 'busy', message: 'The AI is at its limit for this minute. Wait about a minute and try again. Nothing was changed.' } }
           : { status: 503, body: { error: 'model', message: "Couldn't reach the AI model right now. Nothing was changed." } };
@@ -2942,13 +2947,13 @@ const webOps = {
     try {
       if (own) reply = await own.ask({ system, user, maxTokens: 1200 });
       else {
-        const tiers = [...(llm.available('agent') ? ['agent'] : []), ...llm.tiersFor(null, 'writer').filter((t) => t !== 'local')];
+        const tiers = officeTiers(() => llm.tiersFor(null, 'writer').filter((t) => t !== 'local'));
         const r = await als.run({ tenant }, () => llm.call({ tiers, role: 'writer', system, user, maxTokens: 1200, timeoutMs: 45_000 }));
         reply = r.text;
       }
     } catch (e) {
       if (own) return { status: e?.code === 'busy' ? 429 : 502, body: { error: 'office_ai', message: `${e?.userFacing ? e.message : `${own.label} didn’t answer.`} (Your office uses its own AI; the owner can check it on the Rules page.)` } };
-      const busy = (e?.attempts || []).some((a) => /http (413|429)/.test(a.reason || ''));
+      const busy = (e?.attempts || []).some((a) => /http (413|429|529)/.test(a.reason || ''));
       return busy ? { status: 429, body: { error: 'busy', message: 'The AI is at its limit for this minute. Try again in about a minute.' } } : { status: 503, body: { error: 'model', message: 'Couldn’t reach the AI right now. Try again in a moment.' } };
     }
     // a fact worth keeping rides on the last line of the answer; the person never sees that line
