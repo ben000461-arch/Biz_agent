@@ -62,7 +62,7 @@ import * as agentKit from './agents.js';
 import { mountWebApi } from './webapi.js';
 import { createOffice } from './office.js';
 import { createKnowledge } from './knowledge.js';
-import { createMemory, buildMap, learnPrompt, chatLearnLine, splitMemory, toolName } from './memory.js';
+import { createMemory, buildMap, learnPrompt, chatLearnLine, splitMemory, toolName, aiName } from './memory.js';
 import { siteProblem, applyRules } from './rules.js';
 import { cleanCells, draftLink, googleKey, googlePrompt, wantsCalendar, cleanGoogleStep, sheetFromUrl, outlookFromUrl } from './officegoogle.js';
 import { createOfficeAI } from './officeai.js';
@@ -2978,13 +2978,14 @@ const webOps = {
     if (f.error === 'not_set_up') return { body: { off: true } };
     if (f.error) return { status: 503, body: { error: 'unavailable', message: 'Couldn’t load memory right now. Try again in a moment.' } };
     const isPersonal = personal.enabled && await personal.isPersonalAccount(member.chatId).catch(() => false);
-    const [team, files, acts] = await Promise.all([
+    const [team, files, acts, biz] = await Promise.all([
       member.role === 'owner' && !isPersonal ? office.team(member).catch(() => null) : null,
       knowledge.list(member).catch(() => null),
       office.activity(member, { limit: 100 }).catch(() => null),
+      isPersonal ? null : office.business(member.chatId).catch(() => null),
     ]);
     const people = team?.people?.length ? team.people : [{ email: member.email, name: member.name, role: member.role }];
-    const map = buildMap({ me: member, people, files: (files?.items || []).filter((x) => x.status === 'approved').slice(0, 40), tasks: acts?.rows || [], facts: f.rows, personal: Boolean(isPersonal) });
+    const map = buildMap({ me: member, people, files: (files?.items || []).filter((x) => x.status === 'approved').slice(0, 40), tasks: acts?.rows || [], facts: f.rows, personal: Boolean(isPersonal), ai: aiName(biz?.name), office: biz?.name || '', runsOn: officeAI.enabled && officeAI.forOffice(member.chatId) ? officeAI.describe(member.chatId).label : '' });
     return { body: { ...map, canReview: member.role === 'owner' } };
   },
   // "Learn from past tasks": looks at requests already in the activity log. Everything it finds waits for approval.

@@ -21,6 +21,7 @@ export function toolName(site, hint = '') {
   const h = String(site || '').toLowerCase().replace(/^www\./, '');
   if (!h) return '';
   if (TOOLS[h]) return TOOLS[h];
+  if (h.endsWith('.sharepoint.com')) return /\b(excel|workbook|cells?)\b/i.test(hint) ? 'Excel' : /\bword document\b/i.test(hint) ? 'Word' : 'SharePoint';
   if (h === 'docs.google.com') return /\b(sheets?|spreadsheets?|cells?)\b/i.test(hint) ? 'Google Sheets' : /\bslides?\b/i.test(hint) ? 'Google Slides' : 'Google Docs';
   return tidy(h.replace(/^(en|m)\./, ''), MEM_LIMITS.about);
 }
@@ -90,8 +91,14 @@ export function pickFacts(rows, query, { max = 12, all = false } = {}) {
 }
 const lineOf = (r) => `- ${r.about}: ${r.fact}`;
 
-// ---- the map: people, files and tools the office already has, plus everything in memory
-export function buildMap({ me, people = [], files = [], tasks = [], facts = [], office = 'Your office', personal = false }) {
+// ---- the map. The AI is the middle; off it come the people it works for, the files it reads, the tools it works in
+// and everything in memory. Clients hang off the person who handles them when a fact says so.
+// the office's AI goes by the company's own name: "Lee Law, LLC" -> "Lee Law AI"
+export function aiName(company) {
+  const n = tidy(company, 80).replace(/,?\s+(l\.?l\.?c|l\.?l\.?p|inc|corp|ltd|p\.?c)\.?$/i, '').trim();
+  return !n ? 'co|op AI' : /\bAI$/i.test(n) ? n : `${n} AI`;
+}
+export function buildMap({ me, people = [], files = [], tasks = [], facts = [], ai = 'co|op AI', office = '', runsOn = '', personal = false }) {
   const nodes = new Map(), links = new Map(), alias = new Map();
   const add = (kind, name, extra = {}) => {
     const k = norm(name) || String(name).toLowerCase(), id = alias.get(k) || `n:${k}`;
@@ -99,25 +106,24 @@ export function buildMap({ me, people = [], files = [], tasks = [], facts = [], 
     return id;
   };
   const link = (a, b, how = '') => { if (a === b) return; const k = [a, b].sort().join('|'), o = links.get(k); if (!o) links.set(k, { a, b, how }); else if (!o.how && how) o.how = how; };
-  if (personal) { people = []; office = 'You'; for (const k of ['me', 'myself']) alias.set(k, 'office'); if (me.name) alias.set(norm(me.name), 'office'); }
-  nodes.set('office', { id: 'office', kind: 'office', name: office, facts: [], ...(personal ? { personal: true } : {}) });
-  for (const k of [office, 'office', 'our office', 'the office', 'your office']) alias.set(norm(k), 'office');
+  nodes.set('office', { id: 'office', kind: 'office', name: ai, facts: [], ...(runsOn ? { runsOn } : {}), ...(personal ? { personal: true } : {}) });
+  for (const k of [ai, office, 'office', 'our office', 'the office', 'your office', 'whole office']) alias.set(norm(k), 'office');
   const byEmail = new Map();
   for (const p of people) {
     const email = String(p.email || '').toLowerCase(), mine = email === String(me.email || '').toLowerCase();
     const plain = p.name || tidy(email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), 60) || 'Someone';
     const id = `p:${email}`;
-    nodes.set(id, { id, kind: 'person', name: mine ? `You (${plain})` : plain, email, note: p.role === 'owner' ? 'Owner' : 'Team member', facts: [] });
-    byEmail.set(email, id); link('office', id);
+    nodes.set(id, { id, kind: 'person', name: mine ? `You (${plain})` : plain, email, note: personal ? 'This account' : p.role === 'owner' ? 'Owner' : 'Team member', facts: [] });
+    byEmail.set(email, id); link('office', id, 'works for');
     const first = norm(plain).split(' ')[0];
     alias.set(norm(plain), id); if (first && !alias.has(first)) alias.set(first, id);
     if (mine) for (const k of ['you', 'me', 'myself']) alias.set(k, id);
   }
   for (const f of files) {
     const id = `f:${f.id}`;
-    nodes.set(id, { id, kind: 'file', name: f.title, fileId: f.id, ts: f.ts, by: String(f.email || '').toLowerCase(), isNote: f.kind === 'note', facts: [] });
+    nodes.set(id, { id, kind: 'file', name: f.title, fileId: f.id, ts: f.ts, by: String(f.email || '').toLowerCase(), mine: String(f.email || '').toLowerCase() === String(me.email || '').toLowerCase(), isNote: f.kind === 'note', facts: [] });
     alias.set(norm(f.title), id);
-    link(byEmail.get(String(f.email || '').toLowerCase()) || 'office', id, 'added');
+    link('office', id, 'reads');
   }
   const used = new Map();
   for (const t of tasks) {
@@ -127,13 +133,14 @@ export function buildMap({ me, people = [], files = [], tasks = [], facts = [], 
     const u = used.get(name) || { n: 0, who: new Map(), asks: new Set() }, e = String(t.email || '').toLowerCase();
     u.asks.add(`${e}|${t.request || t.id}`); u.who.set(e, (u.who.get(e) || 0) + 1); used.set(name, u);
   }
-  for (const [name, u] of [...used].sort((a, b) => b[1].asks.size - a[1].asks.size).slice(0, 8)) {
-    const id = add('tool', name, { tasks: u.asks.size });
-    for (const e of u.who.keys()) link(byEmail.get(e) || 'office', id, 'uses');
+  // office apps always count; any other website has to come up in a few tasks before it's called a tool
+  for (const [name, u] of [...used].filter(([n, x]) => !n.includes('.') || x.asks.size >= 3).sort((a, b) => b[1].asks.size - a[1].asks.size).slice(0, 8)) {
+    const id = add('tool', name, { tasks: u.asks.size, usedBy: [...u.who.keys()].map((e) => nodes.get(byEmail.get(e))?.name.replace(/^You \(.*\)$/, 'you')).filter(Boolean) });
+    link('office', id, 'works in');
   }
   const names = new Map(people.map((p) => [String(p.email || '').toLowerCase(), p.name || '']));
   for (const r of facts) {
-    const id = r.kind === 'office' ? 'office' : add(r.kind, r.about);
+    const id = r.kind === 'office' ? (personal && byEmail.get(String(me.email || '').toLowerCase())) || 'office' : add(r.kind, r.about);
     nodes.get(id).facts.push({ id: r.id, text: r.fact, status: r.status, uses: r.uses || 0, ts: r.ts, source: r.source, sourceNote: r.source_note || null, by: r.email || null, byName: names.get(String(r.email || '').toLowerCase()) || null, mine: r.user_id === me.userId });
     if (r.link_to) link(id, r.link_kind === 'office' ? 'office' : add(r.link_kind || 'client', r.link_to), r.link_how || '');
   }

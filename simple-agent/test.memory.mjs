@@ -1,7 +1,7 @@
 // Office memory: what gets saved, who sees and decides, what the AI gets, and the map.
 // Runs against a real Postgres engine when @electric-sql/pglite is around (PGLITE=/path), else a small stand-in.
 import fs from 'fs';
-import { createMemory, cleanFact, splitMemory, buildMap, pickFacts, learnPrompt, toolName, chatLearnLine } from './memory.js';
+import { createMemory, cleanFact, splitMemory, buildMap, pickFacts, learnPrompt, toolName, chatLearnLine, aiName } from './memory.js';
 import { cleanRules, readRules, defaultRules } from './rules.js';
 import { askPrompt } from './officeask.js';
 let pass = 0, fail = 0;
@@ -13,7 +13,7 @@ let db = null, rowsMem = [];
 if (process.env.PGLITE) {
   const { PGlite } = await import(process.env.PGLITE);
   db = new PGlite();
-  await db.exec("create role anon; create role authenticated; create domain citext as text; create table public.office_businesses (chat_id text primary key); insert into public.office_businesses values ('100'),('200');");
+  await db.exec("create role anon; create role authenticated; create role service_role; create domain citext as text; create table public.office_businesses (chat_id text primary key); insert into public.office_businesses values ('100'),('200');");
   const sql = fs.readFileSync(new URL('./supabase/office_memory.sql', import.meta.url), 'utf8');
   await db.exec(sql); const again = await db.exec(sql);
   check('SQL runs twice, table locked', again.at(-1).rows[0]?.locked === true, again.at(-1));
@@ -85,17 +85,20 @@ check('learner sees requests and what’s known, and treats them as data', lp.us
 check('the learning switch is on by default, saved, and old rules still read', defaultRules().memory === true && cleanRules({ memory: false }).rules.memory === false && readRules({ approval: 'task' }).memory === true && readRules({ memory: false, sites: { mode: 'only', allow: [] } }).memory === false);
 
 // the map
+check('the AI takes the company’s name', aiName('co|op') === 'co|op AI' && aiName('Lee Law, LLC') === 'Lee Law AI' && aiName('Smith & Co') === 'Smith & Co AI' && aiName('') === 'co|op AI' && aiName('Acme AI') === 'Acme AI', aiName('Smith & Co'));
 check('tools named from the site', toolName('docs.google.com', 'Write to this Google Sheet') === 'Google Sheets' && toolName('docs.google.com') === 'Google Docs' && toolName('en.wikipedia.org') === 'wikipedia.org' && toolName('outlook.cloud.microsoft') === 'Outlook');
 const facts = (await mem.list(ben)).rows;
 const map = buildMap({ me: ben, people: [{ email: 'ben@x.test', name: 'Ben', role: 'owner' }, { email: 'jen@x.test', name: 'Jennifer', role: 'employee' }], files: [{ id: 'f1', title: 'Price list.pdf', email: 'ben@x.test', kind: 'file', ts: 'x' }], tasks: [{ id: 1, email: 'jen@x.test', site: 'mail.google.com', request: 'a', outcome: 'done' }, { id: 2, email: 'jen@x.test', site: 'mail.google.com', request: 'a', outcome: 'done' }, { id: 3, email: 'ben@x.test', site: 'bad.com', request: 'b', outcome: 'cancelled' }], facts });
 const N = (n) => map.nodes.find((x) => x.name === n), L = (a, b) => map.links.find((l) => (l.a === N(a)?.id && l.b === N(b)?.id) || (l.b === N(a)?.id && l.a === N(b)?.id));
 check('a fact linked to “Jennifer” joins the real Jennifer', L('Lee Law', 'Jennifer')?.how === 'works with' && map.nodes.filter((n) => n.name === 'Jennifer').length === 1, map.links);
-check('people, files and tools are on it; denied tasks aren’t', N('You (Ben)') && N('Price list.pdf') && N('Gmail')?.tasks === 1 && !N('bad.com') && L('Gmail', 'Jennifer')?.how === 'uses');
+check('people, files and tools are on it; denied tasks aren’t', N('You (Ben)') && N('Price list.pdf') && N('Gmail')?.tasks === 1 && !N('bad.com'));
+check('the AI is the middle: people, files and tools all come off it', map.nodes[0].name === 'co|op AI' && L('co|op AI', 'Gmail')?.how === 'works in' && L('co|op AI', 'Price list.pdf')?.how === 'reads' && L('co|op AI', 'You (Ben)')?.how === 'works for' && N('Gmail').usedBy[0] === 'Jennifer');
+check('a website needs a few tasks to count as a tool; school and work SharePoint sites aren’t named', (() => { const t = (site, n) => Array.from({ length: n }, (_, i) => ({ id: site + i, site, request: 'r' + i, outcome: 'done', email: 'ben@x.test' })); const names = buildMap({ me: ben, people: [], tasks: [...t('chess.com', 2), ...t('zillow.com', 3), ...t('abc-my.sharepoint.com', 1)] }).nodes.map((n) => n.name); return !names.includes('chess.com') && names.includes('zillow.com') && names.includes('SharePoint'); })());
 check('nothing floats loose', map.nodes.every((n) => n.id === 'office' || map.links.some((l) => l.a === n.id || l.b === n.id)));
 const isl = buildMap({ me: ben, people: [], files: [], tasks: [], facts: [['Bold', 'Sheets'], ['Dates', 'Sheets']].map(([about, l], i) => ({ id: String(i), kind: 'habit', about, fact: 'xxxx', status: 'approved', link_to: l, link_kind: 'tool' })) });
 check('an island joins the middle at its best-connected point', isl.links.length === 3 && isl.links.some((l) => l.a === 'office' && l.b === 'n:sheets'), isl.links);
 const pm = buildMap({ me: ben, personal: true, people: [{ email: 'ben@x.test', name: 'Ben', role: 'owner' }], files: [], tasks: [], facts: [{ id: '1', kind: 'person', about: 'Ben', fact: 'Likes short emails', status: 'approved' }] });
-check('personal account: you are the middle', pm.nodes.length === 1 && pm.nodes[0].name === 'You' && pm.nodes[0].facts.length === 1, pm);
+check('personal account: the AI in the middle, facts about you on you', pm.nodes.length === 2 && pm.nodes[0].name === 'co|op AI' && pm.nodes[1].facts.length === 1, pm);
 check('picking: a name match beats a word match', pickFacts([{ about: 'Park CPA', fact: 'email only', kind: 'client' }, { about: 'Lee Law', fact: 'x', kind: 'client' }], 'email lee law')[0].about === 'Lee Law');
 console.log(`\nmemory: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

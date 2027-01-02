@@ -29,5 +29,7 @@ create table if not exists public.office_memory (
 create index if not exists office_memory_chat_status_ts on public.office_memory (chat_id, status, ts desc);
 alter table public.office_memory enable row level security;
 revoke all on public.office_memory from anon, authenticated;
+-- since Oct 30, 2026 Supabase gives new tables no access at all by default, so the agent server needs its own yes
+grant select, insert, update, delete on public.office_memory to service_role;
 
 select relname, relrowsecurity as locked from pg_class where relname = 'office_memory';  -- should say true
